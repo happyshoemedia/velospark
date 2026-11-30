@@ -1,0 +1,141 @@
+# Consolidated .gitignore for VeloSpark (Android/Kotlin, ESP32-S3, Python)
+
+# ==============================================================================
+# OS & Logs
+# ==============================================================================
+.DS_Store
+Thumbs.db
+*.log
+
+# ==============================================================================
+# IDE & Editors
+# ==============================================================================
+.idea/
+*.iml
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+*.swp
+*.swo
+*~
+
+# ==============================================================================
+# Secrets, Signing & Environment
+# ==============================================================================
+.env
+.env.*
+!.env.example
+keystore.properties
+*.jks
+*.keystore
+
+# ==============================================================================
+# Android / Gradle / Kotlin (service/)
+# ==============================================================================
+.gradle/
+**/.gradle/
+.kotlin/
+**/.kotlin/
+build/
+**/build/
+app/build/
+captures/
+.externalNativeBuild/
+.cxx/
+
+local.properties
+.android/
+gradle_user_home/
+.android_home/
+
+app/release/
+app/debug/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# Upstream Reference & Local Toolchains (Preserve locally, exclude from VCS)
+.tools/
+
+# ==============================================================================
+# Python / uv / Linters (probe/)
+# ==============================================================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Distribution / packaging
+.Python
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Virtual Environments
+.venv/
+venv/
+ENV/
+env/
+
+# Tool and Linter caches
+.ruff_cache/
+.mypy_cache/
+.pytest_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# ==============================================================================
+# ESP32-S3 / Arduino CLI / ESP-IDF / PlatformIO (bridge/)
+# ==============================================================================
+.pio/
+**/.pio/
+.pioenvs/
+.piolibdeps/
+managed_components/
+**/managed_components/
+.arduino/
+arduino-build/
+.cache/
+**/.cache/
+compile_commands.json
+**/compile_commands.json
+sdkconfig.old
+*.bin
+*.elf
+*.map
+*.hex
+*.o
+*.obj
+*.a
+*.d
+*.dep
+*.lst
+*.sym
+
+# ==============================================================================
+# AI Agent Instructions & Skills
+# ==============================================================================
+AGENTS.md
+**/AGENTS.md
+.agents/
+**/.agents/
+.agentsignore
+**/.agentsignore

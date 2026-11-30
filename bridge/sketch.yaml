@@ -1,0 +1,7 @@
+profiles:
+  esp32s3:
+    fqbn: esp32:esp32:esp32s3:CDCOnBoot=cdc
+    platforms:
+      - platform: esp32:esp32 (3.3.12)
+    libraries:
+      - NimBLE-Arduino (2.5.2)

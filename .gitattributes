@@ -1,0 +1,29 @@
+# Cross-platform line-ending normalization for Windows 11, macOS, and Linux/WSL
+* text=auto eol=lf
+
+# Shell scripts and Unix wrappers must stay LF
+*.sh text eol=lf
+gradlew text eol=lf
+
+# Windows scripts and batch wrappers use CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Binary files (never perform line-ending conversion)
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.webp binary
+*.pdf binary
+*.jar binary
+*.apk binary
+*.aab binary
+*.bin binary
+*.elf binary
+*.zip binary
+*.gz binary
+*.keystore binary
+*.jks binary

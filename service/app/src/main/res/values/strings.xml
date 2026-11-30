@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">VeloSpark Service</string>
+    <string name="notification_channel_name">VeloSpark BLE Service</string>
+    <string name="notification_channel_description">Persistent foreground service broadcasting cycling power metrics via BLE</string>
+    <string name="notification_title">VeloSpark BLE Active</string>
+    <string name="notification_text">Broadcasting Cycling Power Service (0x1818)</string>
+</resources>
