@@ -47,7 +47,7 @@ flowchart LR
 * **Built-In Resilience**:
   * **Auto-Start on Boot**: `BootReceiver` launches `VeloSparkService` whenever the console boots or updates, while idempotent `startForeground()` handling, `PARTIAL_WAKE_LOCK`, and `START_STICKY` keep it running cleanly across repeat boot broadcasts and screen sleep cycles.
   * **Self-Healing Connections**: Synchronized exponential-backoff Binder rebinding (`1s`–`30s`), exponential-backoff BLE GATT/advertising retries (`2s`–`30s`), serialized lifecycle state, stale GATT service cleanup on startup/teardown, active connection cancellation on shutdown, stable advertising across disconnects, and clean BLE session teardown & auto-recovery across Bluetooth adapter `STATE_OFF` / `STATE_ON` transitions.
-* **Minimal Release-Safe Logging**: Uses a unified `VELOSPARK` `Timber` tag (`INFO+` in debug, `WARN+` in release, without `Throwable` stack-trace generation overhead) with zero disk I/O and zero 1 Hz telemetry logging—relying on `ACTION_STATUS` (using `Log.i` so it works in release builds too, reporting both Sensor IPC and BLE status, and exiting cleanly if stopped) for on-demand `logcat` state dumps and `VeloSpark Probe` for live packet inspection.
+* **Minimal Release-Safe Logging**: Uses a unified `VELOSPARK` `Timber` tag (`INFO+` in debug, `WARN+` in release, without `Throwable` stack-trace generation overhead) with zero disk I/O and zero 1 Hz telemetry logging. Release builds strip `Log.i` / `INFO` logs via R8 (`proguard-android-optimize.txt`), so use `adb shell pidof` / `VELOSPARK:W` and `VeloSpark Probe` on release APKs, or `-debug.apk` when you want `ACTION_STATUS` `logcat` state dumps.
 
 ### Intentional Trade-Offs
 1. **Instant Turn-On-and-Ride Readiness (`PARTIAL_WAKE_LOCK` & 1.0 Hz Ticker)**: BLE advertising (`VeloSparkS`) runs in hardware 24/7, while the CPU `PARTIAL_WAKE_LOCK` and `1.0 Hz` telemetry ticker are active whenever a BLE central is connected. Because `VeloSpark Bridge` stays USB-powered 24/7 and claims `VeloSparkS`'s single slot, the console remains ready for instant turn-on-and-ride telemetry with zero wakeup or reconnect delay (while still allowing the console to sleep if the Bridge is unplugged).
@@ -171,11 +171,13 @@ Run the encoder, power-to-speed model, and sensor client unit tests locally from
    adb shell dumpsys deviceidle whitelist +com.happyshoemedia.velospark
    ```
 4. **Verify Service Health (Recommended)**:
-   ```bash
-   adb shell am start-foreground-service -a com.happyshoemedia.velospark.action.STATUS -n com.happyshoemedia.velospark/.service.VeloSparkService
-   adb logcat -d -s VELOSPARK:I
-   ```
-   Confirm the status dump shows `Sensor IPC Bound: true` and `Advertising Active: true` before moving on.
+   * On the **debug APK** (`app-debug.apk`), trigger `ACTION_STATUS` and check `VELOSPARK:I`:
+     ```bash
+     adb shell am start-foreground-service -a com.happyshoemedia.velospark.action.STATUS -n com.happyshoemedia.velospark/.service.VeloSparkService
+     adb logcat -d -s VELOSPARK:I
+     ```
+     Confirm the status dump shows `Sensor IPC Bound: true` and `Advertising Active: true` before moving on.
+   * On the **release APK** (`velospark-service-<tag>.apk`), `Log.i` / `ACTION_STATUS` dumps are stripped by R8—verify with `adb shell pidof com.happyshoemedia.velospark` and `adb logcat -d -s VELOSPARK:W` (plus `VeloSpark Probe`).
 
    <details>
    <summary><strong>Example: Healthy <code>ACTION_STATUS</code> Output</strong></summary>
@@ -219,8 +221,8 @@ Because `VeloSparkS` accepts **1 active BLE client connection**, `VeloSpark Brid
 | Action | Copy-Paste Command |
 | :--- | :--- |
 | **Check if running** | `adb shell pidof com.happyshoemedia.velospark` *(prints process ID if active)* |
-| **Watch service & error logs** | `adb logcat -s VELOSPARK:I` *(warnings, errors & `ACTION_STATUS` dumps in release builds; also includes `INFO` lifecycle/connection events in debug builds—use `VELOSPARK:W` for errors/warnings only, or `VeloSpark Probe` for live telemetry)* |
-| **Dump BLE server status** | `adb shell am start-foreground-service -a com.happyshoemedia.velospark.action.STATUS -n com.happyshoemedia.velospark/.service.VeloSparkService` |
+| **Watch service & error logs** | `adb logcat -s VELOSPARK:W` *(warnings & errors in release builds; use `VELOSPARK:I` on `-debug.apk` builds to also see `INFO` lifecycle/connection events and `ACTION_STATUS` dumps, or `VeloSpark Probe` for live telemetry)* |
+| **Dump BLE server status (`-debug.apk` only)** | `adb shell am start-foreground-service -a com.happyshoemedia.velospark.action.STATUS -n com.happyshoemedia.velospark/.service.VeloSparkService` |
 | **Inspect GATT & connections** | `adb shell "dumpsys bluetooth_manager | grep -A 15 'GATT Handle Map'"` *(verifies a single `0x1818` service and active connection count)* |
 | **Restart service** | `adb shell "am start-foreground-service -a com.happyshoemedia.velospark.action.STOP -n com.happyshoemedia.velospark/.service.VeloSparkService && sleep 1 && am start-foreground-service -a com.happyshoemedia.velospark.action.START -n com.happyshoemedia.velospark/.service.VeloSparkService"` |
 | **Stop service** | `adb shell am start-foreground-service -a com.happyshoemedia.velospark.action.STOP -n com.happyshoemedia.velospark/.service.VeloSparkService` |
@@ -245,7 +247,7 @@ adb install -r -g velospark-service-<tag>.apk
 * **Does `VeloSpark Service` survive a tablet reboot or sleep cycle?**
   Yes. `BootReceiver` handles `BOOT_COMPLETED`, `QUICKBOOT_POWERON`, and `MY_PACKAGE_REPLACED`, while `BikeSensorClient` and `VeloSparkBleServer` automatically recover from IPC or Bluetooth adapter restarts.
 * **It worked previously, but stopped reporting Power and Cadence after a Peloton console update.**
-  `VeloSpark Service` relies on the console's internal `AffernetService` IPC interface, which can change across OEM OS updates. Run `ACTION_STATUS` via `adb` and inspect `adb logcat -s VELOSPARK:I`—if `Sensor IPC Bound: false` persists while pedaling (alongside `VELOSPARK` binding error logs, rather than simple `0 W` idle readings), an OTA likely changed the IPC contract. Compare your console's OS/build version (**Settings → About Tablet**) against the [Tested & Verified Hardware / Software Baseline](../README.md#tested-baseline), and include both the build string and `logcat` excerpt if opening an issue or PR.
+  `VeloSpark Service` relies on the console's internal `AffernetService` IPC interface, which can change across OEM OS updates. Inspect `adb logcat -s VELOSPARK:W` (or install `-debug.apk` and run `ACTION_STATUS` + `adb logcat -s VELOSPARK:I`—if `Sensor IPC Bound: false` persists while pedaling alongside `VELOSPARK` binding error logs, rather than simple `0 W` idle readings, an OTA likely changed the IPC contract). Compare your console's OS/build version (**Settings → About Tablet**) against the [Tested & Verified Hardware / Software Baseline](../README.md#tested-baseline), and include both the build string and `logcat` excerpt if opening an issue or PR.
 
 ---
 
