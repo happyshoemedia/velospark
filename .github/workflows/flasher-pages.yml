@@ -1,0 +1,66 @@
+name: Deploy Flasher Page
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "docs/flasher/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  deploy-pages:
+    name: Deploy ESP Web Tools Flasher
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Assemble GitHub Pages site from latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG=$(gh release view --json tagName -q .tagName)
+          if [[ -z "$TAG" ]]; then
+            echo "Error: No published GitHub Release found." >&2
+            exit 1
+          fi
+          mkdir -p _site/firmware
+          cp docs/flasher/index.html _site/index.html
+          gh release download "$TAG" \
+            --pattern "velospark-bridge-${TAG}-esp32s3-merged.bin" \
+            --output _site/firmware/velospark-bridge-esp32s3-merged.bin
+          cat > _site/manifest.json <<EOF
+          {
+            "name": "VeloSpark Bridge",
+            "version": "${TAG}",
+            "new_install_prompt_erase": true,
+            "builds": [
+              {
+                "chipFamily": "ESP32-S3",
+                "parts": [
+                  {
+                    "path": "./firmware/velospark-bridge-esp32s3-merged.bin",
+                    "offset": 0
+                  }
+                ]
+              }
+            ]
+          }
+          EOF
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v4
