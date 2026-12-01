@@ -106,7 +106,7 @@ bridge/
 #### Option A: Pre-Built Firmware (Recommended — No Build Tools)
 1. **Browser Web Flasher (ESP Web Tools)**:
    * Open the **[VeloSpark Bridge Web Flasher](https://happyshoemedia.github.io/velospark/)** in **Google Chrome** or **Microsoft Edge** on Windows 11, macOS, or Linux.
-   * Plug your **M5StickS3 / ESP32-S3** into your computer with a USB-C data cable, click **Install VeloSpark Bridge**, and select the serial device when prompted.
+   * Plug your **M5StickS3 / ESP32-S3** into your computer with a USB-C data cable, click **Connect**, select the serial device when prompted, and then click **Install**.
 2. **CLI (`esptool`)**:
    * Download `velospark-bridge-<tag>-esp32s3-merged.bin` from **[GitHub Releases](https://github.com/happyshoemedia/velospark/releases)** and flash at offset `0x0`:
      ```bash

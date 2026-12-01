@@ -29,7 +29,7 @@ Once you have your ESP32-S3 board in hand, initial setup is a one-time ~10-minut
 
 ### Quick Install (No Code / No Toolchain)
 1. **Put `VeloSpark Service` on the Peloton**: Download `velospark-service-<tag>.apk` from **[GitHub Releases](https://github.com/happyshoemedia/velospark/releases)** and install it using **OpenPelo** (or `adb` over Wi-Fi, then reboot or start the service).
-2. **Flash & Plug In the ESP32-S3 Bridge**: Open the **[VeloSpark Bridge Web Flasher](https://happyshoemedia.github.io/velospark/)** in Chrome or Edge *(Safari and Firefox don't support USB web flashing)*, plug in your ESP32-S3 via USB-C, click **Install**, and plug it into 5V USB power near the bike.
+2. **Flash & Plug In the ESP32-S3 Bridge**: Open the **[VeloSpark Bridge Web Flasher](https://happyshoemedia.github.io/velospark/)** in Chrome or Edge *(Safari and Firefox don't support USB web flashing)*, plug in your ESP32-S3 via USB-C, click **Connect** to select the serial device, then click **Install**, and plug it into 5V USB power near the bike.
 3. **Pair Your Watch & Ride**: Add **`VeloSpark`** as a Power sensor on your watch.
 
 Follow the steps below for details.
@@ -131,7 +131,7 @@ Once installed, jump straight to **[Step 3: Flash & Power On `VeloSpark Bridge`]
 ### Step 3: Flash & Power On `VeloSpark Bridge` (`VeloSpark`)
 1. **Flash from Your Browser (Recommended — No Tools Required)**:
    * Open the **[VeloSpark Bridge Web Flasher](https://happyshoemedia.github.io/velospark/)** (GitHub Pages) in **Google Chrome** or **Microsoft Edge** on Windows 11, macOS, or Linux.
-   * Plug your **M5StickS3 / ESP32-S3** into your computer with a USB-C data cable, click **Install VeloSpark Bridge**, and select the serial device when prompted.
+   * Plug your **M5StickS3 / ESP32-S3** into your computer with a USB-C data cable, click **Connect**, select the serial device when prompted, and then click **Install**.
    * *(Alternatively, download `velospark-bridge-*-esp32s3-merged.bin` from **[GitHub Releases](https://github.com/happyshoemedia/velospark/releases)** and flash with `esptool --chip esp32s3 write_flash 0x0 velospark-bridge-<tag>-esp32s3-merged.bin`, or see [bridge/README.md](bridge/README.md) to build from source or check board-specific USB/flash details.)*
    * **M5StickS3 Post-Flash Reboot**: After flashing an **M5StickS3**, **double-click** the side power button to power off (unplugging USB-C alone will not reset it due to its internal battery), wait 2 seconds, then **single-click** to power on and boot the firmware. *(Generic ESP32-S3 boards reset automatically or via `RST`/`EN`.)*
 2. **Power On Near the Bike**: Plug the flashed ESP32-S3 into any standard 5V USB power source near the bike. *(The bridge runs completely headless with no LED or screen indicators yet—use [VeloSpark Probe](#optional-diagnostics-velospark-probe), or a `115200` baud USB Serial monitor, if you ever want to inspect live status.)*
