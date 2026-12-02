@@ -313,8 +313,9 @@ class VeloSparkBleServer(
             if (device == null) return
             val address = device.address ?: return
             if (newState == BluetoothGatt.STATE_CONNECTED) {
+                var connectedCount = 0
                 val accepted = synchronized(stateLock) {
-                    if (isStopped || gattServer == null) {
+                    val didAccept = if (isStopped || gattServer == null) {
                         false
                     } else if (connectedDevices.size >= MAX_CONNECTED_CLIENTS &&
                         !connectedDevices.containsKey(address)
@@ -332,9 +333,11 @@ class VeloSparkBleServer(
                         syncClientPresenceLocked()
                         true
                     }
+                    connectedCount = connectedDevices.size
+                    didAccept
                 }
                 if (accepted) {
-                    Timber.i("Central connected: %s (status=%d, total=%d)", address, status, connectedDevices.size)
+                    Timber.i("Central connected: %s (status=%d, total=%d)", address, status, connectedCount)
                 } else {
                     Timber.w("Rejecting extra central %s; max clients (%d) reached", address, MAX_CONNECTED_CLIENTS)
                     try {
@@ -344,9 +347,13 @@ class VeloSparkBleServer(
                     }
                 }
             } else if (newState == BluetoothGatt.STATE_DISCONNECTED) {
+                var remainingCount = 0
+                var isEmptyAfterDisconnect = false
                 val wasConnected = synchronized(stateLock) {
                     val removed = connectedDevices.remove(address) != null
                     syncClientPresenceLocked()
+                    remainingCount = connectedDevices.size
+                    isEmptyAfterDisconnect = connectedDevices.isEmpty()
                     removed
                 }
                 if (subscribedDevices.remove(address) != null) {
@@ -358,9 +365,9 @@ class VeloSparkBleServer(
                     address,
                     status,
                     wasConnected,
-                    connectedDevices.size
+                    remainingCount
                 )
-                if (wasConnected && connectedDevices.isEmpty()) {
+                if (wasConnected && isEmptyAfterDisconnect) {
                     scope.launch {
                         synchronized(stateLock) {
                             if (!isStopped && gattServer != null && bluetoothAdapter?.isEnabled == true && connectedDevices.isEmpty()) {

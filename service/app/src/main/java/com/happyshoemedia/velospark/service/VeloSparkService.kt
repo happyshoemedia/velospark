@@ -51,7 +51,9 @@ class VeloSparkService : LifecycleService() {
     }
 
     private val wakeLockLock = Any()
+    @Volatile
     private var bleServer: VeloSparkBleServer? = null
+    @Volatile
     private var sensorClient: BikeSensorClient? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var isStarted = false
