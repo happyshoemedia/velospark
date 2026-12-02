@@ -17,7 +17,8 @@ For the full ecosystem architecture, hardware baseline, and end-to-end setup, se
 
 ```mermaid
 flowchart LR
-    IPC["AffernetService (IV1Interface)"] -->|"Binder Callback (~30 Hz)"| Client["BikeSensorClient"]
+    V1["AffernetService (IV1Interface / Bike)"] -->|"Binder Callback (~30 Hz)"| Client["BikeSensorClient"]
+    V2["AffernetService (IBikeInterface / Bike+)"] -->|"Client-Gated Poll (2.0 Hz / 0 Hz Idle)"| Client
     Client -->|"Watts + RPM (Zero-Alloc)"| Model["PowerSpeedModel & CyclingTelemetryIntegrator"]
     Model -->|"1.0 Hz Snapshot"| Encoder["CpsMeasurementEncoder (14B 0x2A63)"]
     Encoder -->|"GATT Notify"| BLE["VeloSparkBleServer (VeloSparkS - RPA)"]
@@ -35,7 +36,8 @@ flowchart LR
 | **`VeloSparkApp`** | `Application` entry point; plants a lightweight, stack-walk-free `Timber.Tree` (`VELOSPARK` tag: `INFO+` in debug, `WARN+` in release). |
 | **`BootReceiver`** | Listens for `BOOT_COMPLETED`, `QUICKBOOT_POWERON`, and `MY_PACKAGE_REPLACED` to start `VeloSparkService` automatically. |
 | **`VeloSparkService`** | `LifecycleService` running with `foregroundServiceType="connectedDevice"`, an idempotent silent low-priority notification, fault-isolated coroutine supervision, and a `PARTIAL_WAKE_LOCK` to keep telemetry streaming when the screen sleeps. |
-| **`BikeSensorClient`** | Binds to `com.onepeloton.affernetservice` (`IV1Interface`) via Android Binder IPC, stores the latest reading with zero heap allocations (`telemetryLock`), registers Binder callbacks off the Main thread, guards against stuck binds (`15s` timeout) and stale telemetry (>3s), and automatically rebinds with exponential backoff (`1s`–`30s`). |
+| **`PelotonDeviceDetector`** | Classifies `Build.BRAND` / `Build.MODEL` and `Settings.Global["peloton_platform"]` into `V1_CALLBACK` (Bike), `V2_POLLING` (Bike+ `titan`), `DEFERRED_PLATFORM` (Topaz early-boot wait), or `UNSUPPORTED` (Tread/Row/non-Peloton). |
+| **`BikeSensorClient`** | Binds to `com.onepeloton.affernetservice` (`IV1Interface` push callbacks on Bike, or client-gated `500 ms` `IBikeInterface` `tx=14` polling on Bike+), stores the latest reading with zero heap allocations (`telemetryLock`), guards against stuck binds/handshakes (`15s`/`10s` timeout), `DeadObjectException` / `DeathRecipient`, and stale telemetry (>3s), and automatically rebinds with exponential backoff (`1s`–`30s`). |
 | **`PowerSpeedModel`** | Implements the two-piece PeloMon polynomial regression (by Imran Haque; `P < 26W` and `P >= 26W`) to derive virtual wheel speed (mph) from instantaneous Watts. |
 | **`CyclingTelemetryIntegrator`** | Integrates cumulative wheel revolutions (`2096 mm` circumference, `1/2048 s` event clock) and cumulative crank revolutions (`1/1024 s` event clock) using precision-bounded fractional accumulators and 16-bit/32-bit rollover handling. |
 | **`CpsMeasurementEncoder`** | Encodes the 14-byte Little-Endian `0x2A63` Cycling Power Measurement payload (`Flags = 0x0030`) directly into double-buffered byte arrays without intermediate `ByteBuffer` allocations. |
@@ -43,7 +45,7 @@ flowchart LR
 
 ### Core Design Principles
 * **100% Headless on the Bike**: Zero activities, overlays, window permissions (`SYSTEM_ALERT_WINDOW`), or `INTERNET` permission. Live classes, "Just Ride", and entertainment apps run normally.
-* **Zero-Allocation Hot Paths**: Binder callbacks (~30 Hz) update primitive telemetry fields under a dedicated, uncontended `telemetryLock` with zero heap allocations (while registration/unregistration `transactCallback()` calls recycle their own `Parcel`s in `finally`), and the 1.0 Hz BLE ticker samples, integrates, encodes, and notifies using pre-allocated double buffers with zero steady-state heap allocations and zero disk I/O.
+* **Zero-Allocation Hot Paths**: V1 Binder callbacks (~30 Hz) and V2 client-gated polls (`2.0 Hz` when a BLE central is connected, `0 Hz` when idle, using pooled `Parcel.obtain()`/`recycle()`) update primitive telemetry fields under a dedicated, uncontended `telemetryLock` with zero steady-state heap allocations, and the 1.0 Hz BLE ticker samples, integrates, encodes, and notifies using pre-allocated double buffers with zero disk I/O.
 * **Built-In Resilience**:
   * **Auto-Start on Boot**: `BootReceiver` launches `VeloSparkService` whenever the console boots or updates, while idempotent `startForeground()` handling, `PARTIAL_WAKE_LOCK`, and `START_STICKY` keep it running cleanly across repeat boot broadcasts and screen sleep cycles.
   * **Self-Healing Connections**: Synchronized exponential-backoff Binder rebinding (`1s`–`30s`), exponential-backoff BLE GATT/advertising retries (`2s`–`30s`), serialized lifecycle state, stale GATT service cleanup on startup/teardown, active connection cancellation on shutdown, stable advertising across disconnects, and clean BLE session teardown & auto-recovery across Bluetooth adapter `STATE_OFF` / `STATE_ON` transitions.
@@ -65,7 +67,7 @@ We've only tested **VeloSpark Service** on our `PLTN-RB1VO` Gen 2 console (Andro
 
 | Layer | Tested Baseline | Notes |
 | :--- | :--- | :--- |
-| **Target OS & IPC** | Android 11 (API 30) / `AffernetService` | Install-time Bluetooth permissions (`-g` on install); bound via `IV1Interface` without root. |
+| **Target OS & IPC** | Android 11 (API 30) / `AffernetService` | Install-time Bluetooth permissions (`-g` on install); bound via `IV1Interface` without root (`IBikeInterface` `tx=14` Bike+ support is experimental and untested on Bike+ hardware). |
 | **Android SDK** | `compileSdk 35`, `targetSdk 30`, `minSdk 24` | Built specifically for the Android 11 (API 30) console baseline. |
 | **Java / Build** | JDK 17; Gradle / AGP / Kotlin pinned in wrapper & `build.gradle` | Build host: Windows 11, macOS, or Linux. |
 
@@ -106,8 +108,10 @@ service/
 │       │   │   │   ├── PowerSpeedModel.kt                # Watts -> mph polynomial model
 │       │   │   │   └── VeloSparkBleServer.kt             # GATT server, advertiser & 1 Hz notification loop
 │       │   │   └── service/
-│       │   │       ├── BikeSensorClient.kt               # Binder IPC client for AffernetService (IV1Interface)
+│       │   │       ├── BikeSensorClient.kt               # Dual-protocol Binder IPC client (IV1Interface / IBikeInterface)
 │       │   │       ├── BootReceiver.kt                   # Auto-start on boot / quickboot / package update
+│       │   │       ├── PelotonDeviceDetector.kt          # Runtime V1 / V2_POLLING / DEFERRED_PLATFORM / UNSUPPORTED classifier
+│       │   │       ├── SensorBinderOps.kt                # Android Binder/Parcel seam for JVM testability
 │       │   │       └── VeloSparkService.kt               # Foreground service lifecycle & wake lock
 │       │   └── res/values/strings.xml                    # Notification & app strings
 │       └── test/java/com/happyshoemedia/velospark/
@@ -115,7 +119,8 @@ service/
 │           │   ├── CpsMeasurementEncoderTest.kt          # 0x2A63 byte-layout & CyclingTelemetryIntegrator unit tests
 │           │   └── PowerSpeedModelTest.kt                # Speed-from-power unit tests
 │           └── service/
-│               └── BikeSensorClientTest.kt               # Telemetry rounding, clamping & 3000 ms staleness tests
+│               ├── BikeSensorClientTest.kt               # V1/V2 lifecycle, timeout, clamping & staleness tests
+│               └── PelotonDeviceDetectorTest.kt          # Hardware/platform classification tests
 ├── gradle/                                               # Gradle wrapper
 ├── build.gradle                                          # Root Gradle configuration
 ├── gradle.properties                                     # JVM & AndroidX build properties
@@ -176,7 +181,7 @@ Run the encoder, power-to-speed model, and sensor client unit tests locally from
      adb shell am start-foreground-service -a com.happyshoemedia.velospark.action.STATUS -n com.happyshoemedia.velospark/.service.VeloSparkService
      adb logcat -d -s VELOSPARK:I
      ```
-     Confirm the status dump shows `Sensor IPC Bound: true` and `Advertising Active: true` before moving on.
+     Confirm the status dump shows `Sensor IPC Bound: true (V1_CALLBACK)` (or `V2_POLLING` on Bike+) and `Advertising Active: true` before moving on. *(Note: on `V2_POLLING`, idle `0 Hz` polling reports `0 W | 0.0 RPM` in `ACTION_STATUS` when no BLE client is connected, even while pedaling.)*
    * On the **release APK** (`velospark-service-<tag>.apk`), `Log.i` / `ACTION_STATUS` dumps are stripped by R8—verify with `adb shell pidof com.happyshoemedia.velospark` and `adb logcat -d -s VELOSPARK:W` (plus `VeloSpark Probe`).
 
    <details>
@@ -184,7 +189,7 @@ Run the encoder, power-to-speed model, and sensor client unit tests locally from
 
    ```text
    ================== VELOSPARK STATUS DUMP ==================
-   Sensor IPC Bound: true
+   Sensor IPC Bound: true (V1_CALLBACK)
    Advertising Active: true (Device Name: 'VeloSparkS')
    Connected Centrals (1): [11:22:33:44:55:66]
    Subscribed Centrals (1): [11:22:33:44:55:66]

@@ -8,7 +8,7 @@ Because Android 11 prevents sideloaded apps from advertising a static Public MAC
 
 ## What You Need
 
-* **Your Peloton® Bike connected to Wi-Fi** *(Bike+ is untested; see [Tested Hardware & Software Baseline](#tested-baseline) for the exact build we tested)*.
+* **Your Peloton® Bike connected to Wi-Fi** *(**Peloton Bike `PLTN-RB1VO` Gen 2 console / `IV1Interface`** is the hardware-verified baseline; experimental **Peloton Bike+ `PLTN-TTR01` / `titan` / `IBikeInterface`** support is implemented from community findings and **untested on Bike+ hardware**—see [Tested Hardware & Software Baseline](#tested-baseline))*.
 * **An inexpensive ESP32-S3 board** (such as an M5Stack M5StickS3; no soldering required), a **USB-C data cable** for one-time flashing, and a **5V USB power source** near the bike.
 * **A Windows 11, macOS, or Linux computer** for a one-time ~10-minute setup (no daily computer connection needed afterward).
 * **A Garmin® watch** (or other standard BLE Cycling Power watch, bike computer, or app).
@@ -259,7 +259,7 @@ flowchart LR
 <a id="tested-baseline"></a>
 ## Tested Hardware & Software Baseline
 
-We only have one Peloton Bike and one Garmin watch on hand, so VeloSpark has only been tested on the exact hardware, OS, and firmware combination below. Other bike frames, console generations (such as Bike+), firmware builds, or receivers may behave differently.
+We only have one Peloton Bike (`PLTN-RB1VO` Gen 2 console / `IV1Interface`) and one Garmin watch on hand, so VeloSpark has only been hardware-verified on the exact hardware, OS, and firmware combination below. Experimental **Peloton Bike+ (`PLTN-TTR01` / `titan` / `IBikeInterface`)** support is included based on community findings and pure-JVM unit tests, but remains **untested on Bike+ hardware**. Other bike frames, console generations, firmware builds, or receivers may behave differently.
 
 ### Runtime Hardware & Firmware
 
