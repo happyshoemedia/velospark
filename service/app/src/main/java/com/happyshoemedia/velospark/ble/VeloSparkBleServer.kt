@@ -140,6 +140,8 @@ class VeloSparkBleServer(
     @Volatile
     private var notificationInFlightSinceMs: Long = 0L
 
+    private val adapterStateDispatcher = Dispatchers.Default.limitedParallelism(1)
+
     private val bluetoothReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action != BluetoothAdapter.ACTION_STATE_CHANGED) return
@@ -148,18 +150,25 @@ class VeloSparkBleServer(
             Timber.i("Bluetooth adapter state change: %d -> %d", prevState, state)
             when (state) {
                 BluetoothAdapter.STATE_ON -> {
-                    synchronized(stateLock) {
-                        if (isStopped) return
-                        Timber.i("Bluetooth adapter ON; auto-recovering BLE server")
-                        teardownBleSessionLocked()
-                        openGattAndStartLocked()
+                    scope.launch(adapterStateDispatcher) {
+                        val presenceChanged = synchronized(stateLock) {
+                            if (isStopped) return@synchronized null
+                            Timber.i("Bluetooth adapter ON; auto-recovering BLE server")
+                            val changed = teardownBleSessionLocked()
+                            openGattAndStartLocked()
+                            changed
+                        }
+                        notifyClientPresenceChanged(presenceChanged)
                     }
                 }
                 BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF -> {
-                    synchronized(stateLock) {
-                        if (isStopped) return
-                        Timber.i("Bluetooth adapter turning OFF; releasing BLE session state")
-                        teardownBleSessionLocked()
+                    scope.launch(adapterStateDispatcher) {
+                        val presenceChanged = synchronized(stateLock) {
+                            if (isStopped) return@synchronized null
+                            Timber.i("Bluetooth adapter turning OFF; releasing BLE session state")
+                            teardownBleSessionLocked()
+                        }
+                        notifyClientPresenceChanged(presenceChanged)
                     }
                 }
             }
@@ -180,38 +189,54 @@ class VeloSparkBleServer(
         val sensorProtocol: String = "UNKNOWN"
     )
 
+    fun hasActiveClients(): Boolean = hasConnectedClients
+
     fun getStatus(): ServerStatus {
+        val useCachedTelemetry: Boolean
         val watts: Short
         val rpm: Double
         val speedMph: Double
-        if (hasConnectedClients || telemetryReader == null) {
+        val advertising: Boolean
+        val packetsNotified: Long
+        synchronized(stateLock) {
+            useCachedTelemetry = hasConnectedClients || telemetryReader == null
             watts = lastWatts
             rpm = lastRpm
             speedMph = lastSpeedMph
+            advertising = isAdvertising
+            packetsNotified = totalPacketsNotified
+        }
+        val effectiveWatts: Short
+        val effectiveRpm: Double
+        val effectiveSpeedMph: Double
+        if (useCachedTelemetry) {
+            effectiveWatts = watts
+            effectiveRpm = rpm
+            effectiveSpeedMph = speedMph
         } else {
             val sample = BikeSensorClient.TelemetrySample()
-            telemetryReader.invoke(sample)
+            telemetryReader!!.invoke(sample)
             val clampedWatts = sample.watts.coerceIn(0, Short.MAX_VALUE.toInt())
             val clampedRpm = if (sample.rpm.isFinite() && sample.rpm > 0.0) {
                 sample.rpm.coerceAtMost(CyclingTelemetryIntegrator.MAX_CADENCE_RPM)
             } else {
                 0.0
             }
-            watts = clampedWatts.toShort()
-            rpm = clampedRpm
-            speedMph = PowerSpeedModel.powerToSpeedMph(clampedWatts.toDouble())
+            effectiveWatts = clampedWatts.toShort()
+            effectiveRpm = clampedRpm
+            effectiveSpeedMph = PowerSpeedModel.powerToSpeedMph(clampedWatts.toDouble())
         }
         return ServerStatus(
             isSensorBound = sensorBoundProvider(),
-            isAdvertising = isAdvertising,
+            isAdvertising = advertising,
             connectedDevicesCount = connectedDevices.size,
             connectedDeviceAddresses = connectedDevices.keys.toList(),
             subscribedDevicesCount = subscribedDevices.size,
             subscribedDeviceAddresses = subscribedDevices.keys.toList(),
-            currentWatts = watts,
-            currentRpm = rpm,
-            currentSpeedMph = speedMph,
-            totalPacketsNotified = totalPacketsNotified,
+            currentWatts = effectiveWatts,
+            currentRpm = effectiveRpm,
+            currentSpeedMph = effectiveSpeedMph,
+            totalPacketsNotified = packetsNotified,
             sensorProtocol = sensorProtocolProvider()
         )
     }
@@ -314,6 +339,7 @@ class VeloSparkBleServer(
             val address = device.address ?: return
             if (newState == BluetoothGatt.STATE_CONNECTED) {
                 var connectedCount = 0
+                var presenceChanged: Boolean? = null
                 val accepted = synchronized(stateLock) {
                     val didAccept = if (isStopped || gattServer == null) {
                         false
@@ -325,17 +351,18 @@ class VeloSparkBleServer(
                             false
                         } else {
                             connectedDevices[address] = device
-                            syncClientPresenceLocked()
+                            presenceChanged = syncClientPresenceLocked()
                             true
                         }
                     } else {
                         connectedDevices[address] = device
-                        syncClientPresenceLocked()
+                        presenceChanged = syncClientPresenceLocked()
                         true
                     }
                     connectedCount = connectedDevices.size
                     didAccept
                 }
+                notifyClientPresenceChanged(presenceChanged)
                 if (accepted) {
                     Timber.i("Central connected: %s (status=%d, total=%d)", address, status, connectedCount)
                 } else {
@@ -349,16 +376,18 @@ class VeloSparkBleServer(
             } else if (newState == BluetoothGatt.STATE_DISCONNECTED) {
                 var remainingCount = 0
                 var isEmptyAfterDisconnect = false
+                var presenceChanged: Boolean? = null
                 val wasConnected = synchronized(stateLock) {
                     val removed = connectedDevices.remove(address) != null
-                    syncClientPresenceLocked()
+                    if (subscribedDevices.remove(address) != null) {
+                        refreshPrimarySubscribedDevice()
+                    }
+                    presenceChanged = syncClientPresenceLocked()
                     remainingCount = connectedDevices.size
                     isEmptyAfterDisconnect = connectedDevices.isEmpty()
                     removed
                 }
-                if (subscribedDevices.remove(address) != null) {
-                    refreshPrimarySubscribedDevice()
-                }
+                notifyClientPresenceChanged(presenceChanged)
                 notificationInFlightSinceMs = 0L
                 Timber.i(
                     "Central disconnected: %s (status=%d, wasConnected=%b, remaining=%d)",
@@ -429,7 +458,10 @@ class VeloSparkBleServer(
                 return
             }
 
-            val value = if (subscribedDevices.containsKey(device.address)) {
+            val isSubscribed = synchronized(stateLock) {
+                subscribedDevices.containsKey(device.address)
+            }
+            val value = if (isSubscribed) {
                 BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
             } else {
                 BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE
@@ -453,7 +485,7 @@ class VeloSparkBleServer(
         ) {
             if (device == null) return
             val address = device.address
-            if (descriptor?.uuid != CCCD_UUID || address == null || !connectedDevices.containsKey(address)) {
+            if (descriptor?.uuid != CCCD_UUID || address == null) {
                 if (responseNeeded) {
                     sendResponseSafe(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null)
                 }
@@ -474,23 +506,41 @@ class VeloSparkBleServer(
                 return
             }
 
-            when {
-                value.contentEquals(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) -> {
-                    subscribedDevices[address] = device
-                    refreshPrimarySubscribedDevice()
-                    Timber.i("Central subscribed (CCCD): %s (total=%d)", address, subscribedDevices.size)
+            val isEnable = value.contentEquals(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+            val isDisable = !isEnable && value.contentEquals(BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE)
+            if (!isEnable && !isDisable) {
+                if (responseNeeded) {
+                    sendResponseSafe(device, requestId, BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED, offset, null)
                 }
-                value.contentEquals(BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE) -> {
-                    subscribedDevices.remove(address)
-                    refreshPrimarySubscribedDevice()
-                    Timber.i("Central unsubscribed (CCCD): %s (total=%d)", address, subscribedDevices.size)
-                }
-                else -> {
-                    if (responseNeeded) {
-                        sendResponseSafe(device, requestId, BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED, offset, null)
+                return
+            }
+
+            var subscribedCount = 0
+            val isConnected = synchronized(stateLock) {
+                if (isStopped || gattServer == null || !connectedDevices.containsKey(address)) {
+                    false
+                } else {
+                    if (isEnable) {
+                        subscribedDevices[address] = device
+                    } else {
+                        subscribedDevices.remove(address)
                     }
-                    return
+                    refreshPrimarySubscribedDevice()
+                    subscribedCount = subscribedDevices.size
+                    true
                 }
+            }
+            if (!isConnected) {
+                if (responseNeeded) {
+                    sendResponseSafe(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null)
+                }
+                return
+            }
+
+            if (isEnable) {
+                Timber.i("Central subscribed (CCCD): %s (total=%d)", address, subscribedCount)
+            } else {
+                Timber.i("Central unsubscribed (CCCD): %s (total=%d)", address, subscribedCount)
             }
 
             if (responseNeeded) {
@@ -510,7 +560,7 @@ class VeloSparkBleServer(
     private fun pruneZombieConnectionsLocked(incomingAddress: String) {
         val manager = bluetoothManager ?: return
         val liveAddresses = try {
-            manager.getConnectedDevices(BluetoothProfile.GATT)
+            manager.getConnectedDevices(BluetoothProfile.GATT_SERVER)
                 .mapNotNull { it.address }
                 .toHashSet()
         } catch (e: Exception) {
@@ -786,9 +836,9 @@ class VeloSparkBleServer(
         }
     }
 
-    private fun syncClientPresenceLocked() {
+    private fun syncClientPresenceLocked(): Boolean? {
         val nowHasClients = !isStopped && gattServer != null && connectedDevices.isNotEmpty()
-        if (nowHasClients == hasConnectedClients) return
+        if (nowHasClients == hasConnectedClients) return null
         hasConnectedClients = nowHasClients
         if (nowHasClients) {
             startTickerLocked()
@@ -796,6 +846,11 @@ class VeloSparkBleServer(
             tickerJob?.cancel()
             tickerJob = null
         }
+        return nowHasClients
+    }
+
+    private fun notifyClientPresenceChanged(nowHasClients: Boolean?) {
+        if (nowHasClients == null) return
         try {
             onHasConnectedClientsChanged(nowHasClients)
         } catch (e: Exception) {
@@ -844,38 +899,45 @@ class VeloSparkBleServer(
     // Target console runs Android 11 (API 30); API 33+ GATT overloads are unused
     @Suppress("DEPRECATION")
     @SuppressLint("MissingPermission")
-    @Synchronized
     internal fun broadcastTick(deltaSeconds: Double = 1.0) {
-        val reader = telemetryReader
-        if (reader != null) {
-            reader.invoke(reusableSample)
-        } else {
-            reusableSample.watts = 0
-            reusableSample.rpm = 0.0
+        val server: BluetoothGattServer?
+        val char: BluetoothGattCharacteristic?
+        val targetDevice: BluetoothDevice?
+        val outPacket: ByteArray
+        synchronized(stateLock) {
+            if (isStopped) return
+            val reader = telemetryReader
+            if (reader != null) {
+                reader.invoke(reusableSample)
+            } else {
+                reusableSample.watts = 0
+                reusableSample.rpm = 0.0
+            }
+            val watts = reusableSample.watts
+            val rpm = reusableSample.rpm
+
+            outPacket = if (useBufferA) packetBufferA else packetBufferB
+            useBufferA = !useBufferA
+
+            telemetryIntegrator.tickInto(
+                watts = watts,
+                rpm = rpm,
+                deltaSeconds = deltaSeconds,
+                outPacket = outPacket
+            )
+
+            lastWatts = telemetryIntegrator.lastPowerWatts
+            lastRpm = telemetryIntegrator.lastCadenceRpm
+            lastSpeedMph = telemetryIntegrator.lastSpeedMph
+            latestEncodedPacket = outPacket
+
+            server = gattServer
+            char = measurementCharacteristic
+            targetDevice = primarySubscribedDevice
         }
-        val watts = reusableSample.watts
-        val rpm = reusableSample.rpm
 
-        val outPacket = if (useBufferA) packetBufferA else packetBufferB
-        useBufferA = !useBufferA
-
-        telemetryIntegrator.tickInto(
-            watts = watts,
-            rpm = rpm,
-            deltaSeconds = deltaSeconds,
-            outPacket = outPacket
-        )
-
-        lastWatts = telemetryIntegrator.lastPowerWatts
-        lastRpm = telemetryIntegrator.lastCadenceRpm
-        lastSpeedMph = telemetryIntegrator.lastSpeedMph
-        latestEncodedPacket = outPacket
-
-        val server = gattServer
-        val char = measurementCharacteristic
         if (server != null && char != null) {
             char.value = outPacket
-            val targetDevice = primarySubscribedDevice
             if (targetDevice != null) {
                 val nowMs = SystemClock.elapsedRealtime()
                 val inFlightSince = notificationInFlightSinceMs
@@ -926,7 +988,7 @@ class VeloSparkBleServer(
         }
     }
 
-    private fun teardownBleSessionLocked() {
+    private fun teardownBleSessionLocked(): Boolean? {
         tickerJob?.cancel()
         tickerJob = null
         gattRetryJob?.cancel()
@@ -940,7 +1002,7 @@ class VeloSparkBleServer(
         subscribedDevices.clear()
         primarySubscribedDevice = null
         notificationInFlightSinceMs = 0L
-        syncClientPresenceLocked()
+        return syncClientPresenceLocked()
     }
 
     /**
@@ -948,9 +1010,9 @@ class VeloSparkBleServer(
      */
     @SuppressLint("MissingPermission")
     fun stop() {
-        synchronized(stateLock) {
+        val presenceChanged = synchronized(stateLock) {
             isStopped = true
-            teardownBleSessionLocked()
+            val changed = teardownBleSessionLocked()
 
             val prevName = originalAdapterName
             originalAdapterName = null
@@ -972,6 +1034,8 @@ class VeloSparkBleServer(
             }
 
             Timber.i("VeloSparkBleServer stopped")
+            changed
         }
+        notifyClientPresenceChanged(presenceChanged)
     }
 }

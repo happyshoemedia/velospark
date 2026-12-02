@@ -117,11 +117,15 @@ class VeloSparkService : LifecycleService() {
     private fun startServiceForeground() {
         // Always satisfy Android's startForegroundService() 5-second contract even on repeat START intents
         enterForeground()
+        val newlyStarted = synchronized(wakeLockLock) {
+            val wasStarted = isStarted
+            isStarted = true
+            !wasStarted
+        }
         startSensorClient()
         startBlePeripheral()
 
-        if (!isStarted) {
-            isStarted = true
+        if (newlyStarted) {
             Timber.i("VeloSparkService started")
         }
     }
@@ -149,42 +153,48 @@ class VeloSparkService : LifecycleService() {
                 sensorBoundProvider = { sensorClient?.isSensorBound == true },
                 sensorProtocolProvider = { sensorClient?.statusSummary() ?: "STOPPED" },
                 scope = daemonScope,
-                onHasConnectedClientsChanged = { hasClients ->
-                    sensorClient?.setPollingActive(hasClients)
-                    if (hasClients) {
-                        acquireWakeLock()
-                    } else {
-                        releaseWakeLock()
-                    }
+                onHasConnectedClientsChanged = { _ ->
+                    syncClientActivityState()
                 }
             )
         }
         bleServer?.start()
     }
 
-    @SuppressLint("WakelockTimeout")
-    private fun acquireWakeLock() {
+    private fun syncClientActivityState() {
+        val client: BikeSensorClient?
+        val activeClients: Boolean
         synchronized(wakeLockLock) {
-            if (wakeLock?.isHeld == true) return
-            val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
-            wakeLock = powerManager?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKELOCK_TAG)?.apply {
-                setReferenceCounted(false)
-                acquire()
+            client = sensorClient
+            activeClients = isStarted && (bleServer?.hasActiveClients() == true)
+            if (activeClients) {
+                acquireWakeLockLocked()
+            } else {
+                releaseWakeLockLocked()
             }
+        }
+        client?.setPollingActive(activeClients)
+    }
+
+    @SuppressLint("WakelockTimeout")
+    private fun acquireWakeLockLocked() {
+        if (wakeLock?.isHeld == true) return
+        val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        wakeLock = powerManager?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKELOCK_TAG)?.apply {
+            setReferenceCounted(false)
+            acquire()
         }
     }
 
-    private fun releaseWakeLock() {
-        synchronized(wakeLockLock) {
-            try {
-                if (wakeLock?.isHeld == true) {
-                    wakeLock?.release()
-                }
-            } catch (e: Exception) {
-                Timber.w(e, "Error releasing wake lock")
-            } finally {
-                wakeLock = null
+    private fun releaseWakeLockLocked() {
+        try {
+            if (wakeLock?.isHeld == true) {
+                wakeLock?.release()
             }
+        } catch (e: Exception) {
+            Timber.w(e, "Error releasing wake lock")
+        } finally {
+            wakeLock = null
         }
     }
 
@@ -202,12 +212,18 @@ class VeloSparkService : LifecycleService() {
     }
 
     private fun teardownComponents() {
-        sensorClient?.stop()
-        sensorClient = null
-        bleServer?.stop()
-        bleServer = null
-        releaseWakeLock()
-        isStarted = false
+        val oldSensorClient: BikeSensorClient?
+        val oldBleServer: VeloSparkBleServer?
+        synchronized(wakeLockLock) {
+            isStarted = false
+            oldSensorClient = sensorClient
+            sensorClient = null
+            oldBleServer = bleServer
+            bleServer = null
+            releaseWakeLockLocked()
+        }
+        oldSensorClient?.stop()
+        oldBleServer?.stop()
     }
 
     private fun createNotificationChannel() {

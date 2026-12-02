@@ -130,6 +130,7 @@ internal class AndroidSensorBinderOps(
     }
 
     override fun unregisterV1Callback(binder: IBinder): Boolean {
+        callbackListener = null
         return transactCallback(binder, TX_UNREGISTER_CALLBACK, "unregisterCallback")
     }
 

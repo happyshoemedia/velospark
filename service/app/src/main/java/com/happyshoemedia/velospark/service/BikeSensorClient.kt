@@ -217,15 +217,19 @@ class BikeSensorClient internal constructor(
         }
 
         override fun onSensorDataCleared() {
+            if (isStopped) return
             synchronized(telemetryLock) {
+                if (isStopped) return
                 hasTelemetry = false
             }
         }
 
         override fun onSensorDataTruncated(remainingBytes: Int) {
+            if (isStopped) return
             val nowElapsedMs = clockMs()
             var shouldLog = false
             synchronized(telemetryLock) {
+                if (isStopped) return
                 hasTelemetry = false
                 if (lastTruncatedLogMs == Long.MIN_VALUE || nowElapsedMs - lastTruncatedLogMs >= ERROR_LOG_INTERVAL_MS) {
                     lastTruncatedLogMs = nowElapsedMs
@@ -238,9 +242,11 @@ class BikeSensorClient internal constructor(
         }
 
         override fun onSensorError(errorCode: Long) {
+            if (isStopped) return
             val nowElapsedMs = clockMs()
             var shouldLog = false
             synchronized(telemetryLock) {
+                if (isStopped) return
                 hasTelemetry = false
                 if (errorCode != lastLoggedErrorCode ||
                     lastErrorLogMs == Long.MIN_VALUE ||
@@ -395,11 +401,33 @@ class BikeSensorClient internal constructor(
     }
 
     private suspend fun completeV2Handshake(binder: IBinder) {
+        val timedOut = AtomicBoolean(false)
+        val unlinked = AtomicBoolean(false)
+        val resultRef = java.util.concurrent.atomic.AtomicReference<V2DeathLinkResult?>(null)
         val deathLink = runBinderCall(handshakeTimeoutMs) {
-            performV2DescriptorAndDeath(binder)
+            val res = performV2DescriptorAndDeath(binder)
+            resultRef.set(res)
+            val staleAfterLink = res.linked && synchronized(stateLock) {
+                timedOut.get() || isStopped || pendingBinder !== binder
+            }
+            if (staleAfterLink) {
+                if (unlinked.compareAndSet(false, true)) {
+                    res.recipient?.let { unlinkQuietly(binder, it) }
+                }
+                V2DeathLinkResult(linked = false, recipient = null)
+            } else {
+                res
+            }
         }
         if (deathLink == null || !deathLink.linked) {
             synchronized(stateLock) {
+                if (deathLink == null) {
+                    timedOut.set(true)
+                }
+                val effectiveResult = deathLink ?: resultRef.get()
+                if (effectiveResult?.linked == true && unlinked.compareAndSet(false, true)) {
+                    effectiveResult.recipient?.let { unlinkQuietly(binder, it) }
+                }
                 if (!isStopped && pendingBinder === binder) {
                     teardownActiveSessionLocked(unbindService = true)
                     scheduleRebindLocked()
