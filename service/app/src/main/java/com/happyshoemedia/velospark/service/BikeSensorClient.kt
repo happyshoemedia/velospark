@@ -2,28 +2,43 @@ package com.happyshoemedia.velospark.service
 
 import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.content.ServiceConnection
-import android.os.Binder
 import android.os.IBinder
-import android.os.Parcel
+import android.os.RemoteException
 import android.os.SystemClock
 import com.happyshoemedia.velospark.ble.CyclingTelemetryIntegrator
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
+import java.util.NoSuchElementException
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
 /**
  * Binds to the bike's internal sensor service (IV1Interface)
  * and streams live telemetry (power in centiwatts, RPM).
  */
-class BikeSensorClient(
-    private val context: Context,
-    private val scope: CoroutineScope
+class BikeSensorClient internal constructor(
+    private val scope: CoroutineScope,
+    private val clockMs: () -> Long,
+    private val binderOps: SensorBinderOps,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val handshakeTimeoutMs: Long = HANDSHAKE_TIMEOUT_MS
 ) {
+
+    constructor(context: Context, scope: CoroutineScope) : this(
+        scope = scope,
+        clockMs = { SystemClock.elapsedRealtime() },
+        binderOps = AndroidSensorBinderOps(context)
+    )
 
     data class BikeTelemetry(
         val rpm: Long,
@@ -39,20 +54,21 @@ class BikeSensorClient(
         var rpm: Double = 0.0
     )
 
+    private data class V1HandshakeResult(
+        val registered: Boolean,
+        val recipient: IBinder.DeathRecipient?
+    )
+
     companion object {
-        private const val SENSOR_PACKAGE = "com.onepeloton.affernetservice"
         private const val ACTION_V1_INTERFACE = "com.onepeloton.affernetservice.IV1Interface"
         private const val DESCRIPTOR_V1_INTERFACE = "com.onepeloton.affernetservice.IV1Interface"
-        private const val DESCRIPTOR_V1_CALLBACK = "com.onepeloton.affernetservice.IV1Callback"
 
-        private const val TX_REGISTER_CALLBACK = 1
-        private const val TX_UNREGISTER_CALLBACK = 2
-        private const val TX_ON_SENSOR_DATA_CHANGE = 1
-
-        private const val STALE_TELEMETRY_MS = 3000L
-        private const val BIND_TIMEOUT_MS = 15_000L
-        private const val INITIAL_REBIND_DELAY_MS = 1000L
-        private const val MAX_REBIND_DELAY_MS = 30_000L
+        internal const val STALE_TELEMETRY_MS = 3000L
+        internal const val BIND_TIMEOUT_MS = 15_000L
+        internal const val HANDSHAKE_TIMEOUT_MS = 10_000L
+        internal const val INITIAL_REBIND_DELAY_MS = 1000L
+        internal const val MAX_REBIND_DELAY_MS = 30_000L
+        internal const val ERROR_LOG_INTERVAL_MS = 30_000L
 
         internal fun resolveTelemetrySample(
             snap: BikeTelemetry?,
@@ -87,25 +103,35 @@ class BikeSensorClient(
                 out.rpm = 0.0
                 return
             }
-            out.watts = (powerCentiWatts / 100.0).roundToInt().coerceAtLeast(0)
+            out.watts = (powerCentiWatts / 100.0).roundToInt().coerceIn(0, Short.MAX_VALUE.toInt())
             out.rpm = rpm.toDouble().coerceIn(0.0, CyclingTelemetryIntegrator.MAX_CADENCE_RPM)
         }
     }
 
     private val stateLock = Any()
     private val telemetryLock = Any()
-    private var v1Binder: IBinder? = null
+
+    private var activeBinder: IBinder? = null
     private var pendingBinder: IBinder? = null
+    private var linkedDeathBinder: IBinder? = null
+    private var linkedDeathRecipient: IBinder.DeathRecipient? = null
     private var hasBindRequested = false
+
     @Volatile
     private var isStopped = false
+
     private var rebindJob: Job? = null
-    private var bindTimeoutJob: Job? = null
+    private var pendingTimeoutJob: Job? = null
     private var rebindDelayMs = INITIAL_REBIND_DELAY_MS
+
     private var hasTelemetry = false
     private var latestRpm: Long = 0L
     private var latestPowerCentiWatts: Long = 0L
     private var latestUpdatedElapsedMs: Long = 0L
+
+    private var lastLoggedErrorCode: Long = Long.MIN_VALUE
+    private var lastErrorLogMs: Long = Long.MIN_VALUE
+    private var lastTruncatedLogMs: Long = Long.MIN_VALUE
 
     @Volatile
     var isSensorBound: Boolean = false
@@ -131,92 +157,145 @@ class BikeSensorClient(
             rpm = rpm,
             powerCentiWatts = powerCentiWatts,
             updatedElapsedMs = updatedElapsedMs,
-            nowElapsedMs = SystemClock.elapsedRealtime(),
+            nowElapsedMs = clockMs(),
             out = out
         )
     }
 
-    private val callbackBinder = object : Binder() {
-        override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
-            if (code == TX_ON_SENSOR_DATA_CHANGE) {
-                data.enforceInterface(DESCRIPTOR_V1_CALLBACK)
-                val present = data.readInt()
-                if (present != 0) {
-                    val rpm = data.readLong()
-                    val power = data.readLong()
-                    val nowElapsedMs = SystemClock.elapsedRealtime()
-                    synchronized(telemetryLock) {
-                        latestRpm = rpm
-                        latestPowerCentiWatts = power
-                        latestUpdatedElapsedMs = nowElapsedMs
-                        hasTelemetry = true
-                    }
-                }
-                reply?.writeNoException()
-                return true
+    private val v1CallbackListener = object : V1CallbackListener {
+        override fun onSensorData(rpm: Long, powerCentiWatts: Long) {
+            if (isStopped) return
+            val nowElapsedMs = clockMs()
+            synchronized(telemetryLock) {
+                if (isStopped) return
+                latestRpm = rpm
+                latestPowerCentiWatts = powerCentiWatts
+                latestUpdatedElapsedMs = nowElapsedMs
+                hasTelemetry = true
             }
-            return super.onTransact(code, data, reply, flags)
+        }
+
+        override fun onSensorDataCleared() {
+            synchronized(telemetryLock) {
+                hasTelemetry = false
+            }
+        }
+
+        override fun onSensorDataTruncated(remainingBytes: Int) {
+            val nowElapsedMs = clockMs()
+            var shouldLog = false
+            synchronized(telemetryLock) {
+                hasTelemetry = false
+                if (lastTruncatedLogMs == Long.MIN_VALUE || nowElapsedMs - lastTruncatedLogMs >= ERROR_LOG_INTERVAL_MS) {
+                    lastTruncatedLogMs = nowElapsedMs
+                    shouldLog = true
+                }
+            }
+            if (shouldLog) {
+                Timber.w("Truncated V1 CB_SENSOR_DATA parcel (remaining=%d bytes)", remainingBytes)
+            }
+        }
+
+        override fun onSensorError(errorCode: Long) {
+            val nowElapsedMs = clockMs()
+            var shouldLog = false
+            synchronized(telemetryLock) {
+                hasTelemetry = false
+                if (errorCode != lastLoggedErrorCode ||
+                    lastErrorLogMs == Long.MIN_VALUE ||
+                    nowElapsedMs - lastErrorLogMs >= ERROR_LOG_INTERVAL_MS
+                ) {
+                    lastLoggedErrorCode = errorCode
+                    lastErrorLogMs = nowElapsedMs
+                    shouldLog = true
+                }
+            }
+            if (shouldLog) {
+                Timber.w("V1 sensor reported error code: %d", errorCode)
+            }
+        }
+
+        override fun onCalibration() {
+            // Accepted and acknowledged; no telemetry mutation required.
         }
     }
 
-    private val connection = object : ServiceConnection {
+    internal val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             Timber.i("Sensor service connected: %s", name)
             val binder = service
             if (binder == null) {
                 synchronized(stateLock) {
-                    bindTimeoutJob?.cancel()
-                    bindTimeoutJob = null
-                    rebindJob?.cancel()
-                    rebindJob = null
-                    pendingBinder = null
-                    v1Binder = null
-                    isSensorBound = false
-                    if (isStopped) {
-                        unbindQuietlyLocked()
-                    } else {
+                    teardownActiveSessionLocked(unbindService = true)
+                    if (!isStopped) {
                         scheduleRebindLocked()
                     }
                 }
                 return
             }
+
             synchronized(stateLock) {
-                bindTimeoutJob?.cancel()
-                bindTimeoutJob = null
                 rebindJob?.cancel()
                 rebindJob = null
                 if (isStopped) {
-                    unbindQuietlyLocked()
+                    teardownActiveSessionLocked(unbindService = true)
                     return
                 }
                 pendingBinder = binder
+                schedulePendingTimeoutLocked(
+                    timeoutMs = handshakeTimeoutMs,
+                    reason = "Sensor service handshake timed out after %d ms; retrying"
+                )
             }
 
-            // Execute synchronous Binder callback registration off the Main thread and outside stateLock
+            // Execute synchronous Binder handshake off the Main thread and outside stateLock
             scope.launch {
-                val registered = registerCallback(binder)
+                val timedOut = AtomicBoolean(false)
+                val handshake = runBinderCall(handshakeTimeoutMs) {
+                    val res = performV1Handshake(binder)
+                    if (res.registered && (timedOut.get() || isStopped)) {
+                        res.recipient?.let { unlinkQuietly(binder, it) }
+                        if (binder.isBinderAlive) {
+                            binderOps.unregisterV1Callback(binder)
+                        }
+                        V1HandshakeResult(registered = false, recipient = null)
+                    } else {
+                        res
+                    }
+                }
+                if (handshake == null) {
+                    timedOut.set(true)
+                }
+
                 var shouldUnregister = false
                 synchronized(stateLock) {
                     if (isStopped || pendingBinder !== binder) {
-                        shouldUnregister = registered
+                        shouldUnregister = handshake?.registered == true
                         if (pendingBinder === binder) {
                             pendingBinder = null
                         }
+                        handshake?.recipient?.let { unlinkQuietly(binder, it) }
                         return@synchronized
                     }
+                    pendingTimeoutJob?.cancel()
+                    pendingTimeoutJob = null
                     pendingBinder = null
-                    if (registered) {
+
+                    if (handshake?.registered == true) {
                         rebindDelayMs = INITIAL_REBIND_DELAY_MS
-                        v1Binder = binder
+                        activeBinder = binder
+                        linkedDeathBinder = binder
+                        linkedDeathRecipient = handshake.recipient
                         isSensorBound = true
                     } else {
-                        v1Binder = null
-                        isSensorBound = false
+                        handshake?.recipient?.let { unlinkQuietly(binder, it) }
+                        teardownActiveSessionLocked(unbindService = true)
                         scheduleRebindLocked()
                     }
                 }
-                if (shouldUnregister) {
-                    unregisterCallback(binder)
+
+                if (shouldUnregister && binder.isBinderAlive) {
+                    dispatchUnregisterV1(binder)
                 }
             }
         }
@@ -224,36 +303,30 @@ class BikeSensorClient(
         override fun onServiceDisconnected(name: ComponentName?) {
             Timber.w("Sensor service disconnected: %s", name)
             synchronized(stateLock) {
-                bindTimeoutJob?.cancel()
-                bindTimeoutJob = null
-                pendingBinder = null
-                v1Binder = null
-                isSensorBound = false
-                scheduleRebindLocked()
+                teardownActiveSessionLocked(unbindService = false)
+                if (!isStopped) {
+                    scheduleRebindLocked()
+                }
             }
         }
 
         override fun onBindingDied(name: ComponentName?) {
             Timber.w("Sensor binding died: %s", name)
             synchronized(stateLock) {
-                bindTimeoutJob?.cancel()
-                bindTimeoutJob = null
-                pendingBinder = null
-                v1Binder = null
-                isSensorBound = false
-                scheduleRebindLocked()
+                teardownActiveSessionLocked(unbindService = true)
+                if (!isStopped) {
+                    scheduleRebindLocked()
+                }
             }
         }
 
         override fun onNullBinding(name: ComponentName?) {
             Timber.e("Sensor null binding: %s", name)
             synchronized(stateLock) {
-                bindTimeoutJob?.cancel()
-                bindTimeoutJob = null
-                pendingBinder = null
-                v1Binder = null
-                isSensorBound = false
-                scheduleRebindLocked()
+                teardownActiveSessionLocked(unbindService = true)
+                if (!isStopped) {
+                    scheduleRebindLocked()
+                }
             }
         }
     }
@@ -261,25 +334,46 @@ class BikeSensorClient(
     fun start() {
         synchronized(stateLock) {
             isStopped = false
-            if (v1Binder != null || pendingBinder != null || hasBindRequested) return
+            if (activeBinder != null || pendingBinder != null || hasBindRequested || rebindJob?.isActive == true) {
+                return
+            }
             bindInternalLocked()
+        }
+    }
+
+    fun stop() {
+        val binderToUnregister: IBinder?
+        synchronized(stateLock) {
+            isStopped = true
+            rebindJob?.cancel()
+            rebindJob = null
+            rebindDelayMs = INITIAL_REBIND_DELAY_MS
+            binderToUnregister = activeBinder
+            teardownActiveSessionLocked(unbindService = true)
+        }
+        if (binderToUnregister != null && binderToUnregister.isBinderAlive) {
+            Thread({ binderOps.unregisterV1Callback(binderToUnregister) }, "VeloSpark-Unreg").apply {
+                isDaemon = true
+                start()
+            }
         }
     }
 
     private fun bindInternalLocked() {
         if (isStopped) return
-        val intent = Intent(ACTION_V1_INTERFACE).apply {
-            setPackage(SENSOR_PACKAGE)
-        }
+        unbindQuietlyLocked()
         try {
             hasBindRequested = true
-            val bound = context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
+            val bound = binderOps.bindService(ACTION_V1_INTERFACE, connection)
             if (!bound) {
                 // Release the ServiceDispatcher registered in LoadedApk even when bindService returns false
                 unbindQuietlyLocked()
                 scheduleRebindLocked()
             } else {
-                scheduleBindTimeoutLocked()
+                schedulePendingTimeoutLocked(
+                    timeoutMs = BIND_TIMEOUT_MS,
+                    reason = "Sensor service bind timed out after %d ms; retrying"
+                )
             }
         } catch (e: Exception) {
             Timber.e(e, "bindService failed")
@@ -288,15 +382,15 @@ class BikeSensorClient(
         }
     }
 
-    private fun scheduleBindTimeoutLocked() {
-        bindTimeoutJob?.cancel()
-        bindTimeoutJob = scope.launch {
-            delay(BIND_TIMEOUT_MS)
+    private fun schedulePendingTimeoutLocked(timeoutMs: Long, reason: String) {
+        pendingTimeoutJob?.cancel()
+        pendingTimeoutJob = scope.launch {
+            delay(timeoutMs)
             synchronized(stateLock) {
-                bindTimeoutJob = null
-                if (!isStopped && hasBindRequested && v1Binder == null && pendingBinder == null) {
-                    Timber.w("Sensor service bind timed out after %d ms; retrying", BIND_TIMEOUT_MS)
-                    unbindQuietlyLocked()
+                pendingTimeoutJob = null
+                if (!isStopped && (hasBindRequested || pendingBinder != null) && activeBinder == null) {
+                    Timber.w(reason, timeoutMs)
+                    teardownActiveSessionLocked(unbindService = true)
                     scheduleRebindLocked()
                 }
             }
@@ -312,7 +406,7 @@ class BikeSensorClient(
             delay(delayMs)
             synchronized(stateLock) {
                 rebindJob = null
-                if (!isStopped && v1Binder == null && pendingBinder == null) {
+                if (!isStopped && activeBinder == null && pendingBinder == null) {
                     unbindQuietlyLocked()
                     bindInternalLocked()
                 }
@@ -320,39 +414,38 @@ class BikeSensorClient(
         }
     }
 
-    fun stop() {
-        val binderToUnregister: IBinder?
-        synchronized(stateLock) {
-            isStopped = true
-            bindTimeoutJob?.cancel()
-            bindTimeoutJob = null
-            rebindJob?.cancel()
-            rebindJob = null
-            rebindDelayMs = INITIAL_REBIND_DELAY_MS
-            binderToUnregister = v1Binder
-            pendingBinder = null
-            v1Binder = null
-            isSensorBound = false
-            synchronized(telemetryLock) {
-                hasTelemetry = false
-                latestRpm = 0L
-                latestPowerCentiWatts = 0L
-                latestUpdatedElapsedMs = 0L
-            }
-            unbindQuietlyLocked()
+    private fun teardownActiveSessionLocked(unbindService: Boolean) {
+        pendingTimeoutJob?.cancel()
+        pendingTimeoutJob = null
+
+        val oldDeathBinder = linkedDeathBinder
+        val oldDeathRecipient = linkedDeathRecipient
+        linkedDeathBinder = null
+        linkedDeathRecipient = null
+
+        pendingBinder = null
+        activeBinder = null
+        isSensorBound = false
+
+        synchronized(telemetryLock) {
+            hasTelemetry = false
+            latestRpm = 0L
+            latestPowerCentiWatts = 0L
+            latestUpdatedElapsedMs = 0L
         }
-        if (binderToUnregister != null) {
-            Thread({ unregisterCallback(binderToUnregister) }, "VeloSpark-Unreg").apply {
-                isDaemon = true
-                start()
-            }
+
+        if (oldDeathBinder != null && oldDeathRecipient != null) {
+            unlinkQuietly(oldDeathBinder, oldDeathRecipient)
+        }
+        if (unbindService) {
+            unbindQuietlyLocked()
         }
     }
 
     private fun unbindQuietlyLocked() {
         if (hasBindRequested) {
             try {
-                context.unbindService(connection)
+                binderOps.unbindService(connection)
             } catch (e: Exception) {
                 Timber.w(e, "unbindService error")
             } finally {
@@ -361,38 +454,88 @@ class BikeSensorClient(
         }
     }
 
-    private fun registerCallback(binder: IBinder): Boolean {
-        return transactCallback(binder, TX_REGISTER_CALLBACK, "registerCallback")
-    }
-
-    private fun unregisterCallback(binder: IBinder) {
-        transactCallback(binder, TX_UNREGISTER_CALLBACK, "unregisterCallback")
-    }
-
-    private fun transactCallback(binder: IBinder, txCode: Int, label: String): Boolean {
-        val data = Parcel.obtain()
-        val reply = Parcel.obtain()
-        return try {
-            data.writeInterfaceToken(DESCRIPTOR_V1_INTERFACE)
-            data.writeStrongBinder(callbackBinder)
-            data.writeString(context.packageName)
-            val transacted = binder.transact(txCode, data, reply, 0)
-            if (!transacted) {
-                Timber.w("%s(tx=%d) returned false", label, txCode)
-                return false
-            }
-            reply.readException()
-            true
+    private fun performV1Handshake(binder: IBinder): V1HandshakeResult {
+        val descriptor = try {
+            binder.interfaceDescriptor
         } catch (e: Exception) {
-            if (isStopped) {
-                Timber.w(e, "%s(tx=%d) failed during shutdown", label, txCode)
-            } else {
-                Timber.e(e, "%s(tx=%d) failed", label, txCode)
+            Timber.w(e, "Failed to read V1 interfaceDescriptor")
+            return V1HandshakeResult(registered = false, recipient = null)
+        }
+        if (descriptor != DESCRIPTOR_V1_INTERFACE) {
+            Timber.w("Unexpected V1 interfaceDescriptor: %s", descriptor)
+            return V1HandshakeResult(registered = false, recipient = null)
+        }
+
+        val recipient = IBinder.DeathRecipient { onBinderDied(binder) }
+        try {
+            binder.linkToDeath(recipient, 0)
+        } catch (e: RemoteException) {
+            Timber.w(e, "linkToDeath failed during V1 handshake")
+            return V1HandshakeResult(registered = false, recipient = null)
+        }
+
+        val registered = binderOps.registerV1Callback(binder, v1CallbackListener)
+        if (!registered) {
+            unlinkQuietly(binder, recipient)
+            return V1HandshakeResult(registered = false, recipient = null)
+        }
+        return V1HandshakeResult(registered = true, recipient = recipient)
+    }
+
+    private fun onBinderDied(binder: IBinder) {
+        synchronized(stateLock) {
+            if (isStopped || (activeBinder !== binder && pendingBinder !== binder)) {
+                return
             }
-            false
-        } finally {
-            data.recycle()
-            reply.recycle()
+            Timber.w("Sensor binder died")
+            teardownActiveSessionLocked(unbindService = true)
+            scheduleRebindLocked()
+        }
+    }
+
+    private fun unlinkQuietly(binder: IBinder, recipient: IBinder.DeathRecipient) {
+        try {
+            binder.unlinkToDeath(recipient, 0)
+        } catch (_: NoSuchElementException) {
+            // Already unlinked or binder died.
+        } catch (e: Exception) {
+            Timber.w(e, "unlinkToDeath error")
+        }
+    }
+
+    private fun dispatchUnregisterV1(binder: IBinder) {
+        if (!isStopped && scope.isActive) {
+            scope.launch(ioDispatcher) {
+                binderOps.unregisterV1Callback(binder)
+            }
+        } else {
+            Thread({ binderOps.unregisterV1Callback(binder) }, "VeloSpark-Unreg").apply {
+                isDaemon = true
+                start()
+            }
+        }
+    }
+
+    private suspend fun <T> runBinderCall(timeoutMs: Long, block: () -> T): T? {
+        val deferred = CompletableDeferred<T>()
+        val workerJob = scope.launch(ioDispatcher) {
+            try {
+                deferred.complete(block())
+            } catch (t: Throwable) {
+                if (t is CancellationException) {
+                    deferred.cancel(t)
+                } else {
+                    deferred.completeExceptionally(t)
+                }
+            }
+        }
+        workerJob.invokeOnCompletion { cause ->
+            if (cause != null && !deferred.isCompleted) {
+                deferred.completeExceptionally(cause)
+            }
+        }
+        return withTimeoutOrNull(timeoutMs) {
+            deferred.await()
         }
     }
 }
