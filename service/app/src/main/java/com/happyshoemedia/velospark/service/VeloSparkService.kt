@@ -145,8 +145,10 @@ class VeloSparkService : LifecycleService() {
                     }
                 },
                 sensorBoundProvider = { sensorClient?.isSensorBound == true },
+                sensorProtocolProvider = { sensorClient?.statusSummary() ?: "STOPPED" },
                 scope = daemonScope,
                 onHasConnectedClientsChanged = { hasClients ->
+                    sensorClient?.setPollingActive(hasClients)
                     if (hasClients) {
                         acquireWakeLock()
                     } else {

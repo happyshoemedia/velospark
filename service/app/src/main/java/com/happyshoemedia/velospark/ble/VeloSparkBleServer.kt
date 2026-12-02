@@ -54,7 +54,8 @@ class VeloSparkBleServer(
     private val sensorBoundProvider: () -> Boolean = { false },
     private val scope: CoroutineScope = defaultServerScope(),
     private val telemetryIntegrator: CyclingTelemetryIntegrator = CyclingTelemetryIntegrator(),
-    private val onHasConnectedClientsChanged: (Boolean) -> Unit = {}
+    private val onHasConnectedClientsChanged: (Boolean) -> Unit = {},
+    private val sensorProtocolProvider: () -> String = { "UNKNOWN" }
 ) {
 
     companion object {
@@ -175,7 +176,8 @@ class VeloSparkBleServer(
         val currentWatts: Short,
         val currentRpm: Double,
         val currentSpeedMph: Double,
-        val totalPacketsNotified: Long
+        val totalPacketsNotified: Long,
+        val sensorProtocol: String = "UNKNOWN"
     )
 
     fun getStatus(): ServerStatus {
@@ -209,7 +211,8 @@ class VeloSparkBleServer(
             currentWatts = watts,
             currentRpm = rpm,
             currentSpeedMph = speedMph,
-            totalPacketsNotified = totalPacketsNotified
+            totalPacketsNotified = totalPacketsNotified,
+            sensorProtocol = sensorProtocolProvider()
         )
     }
 
@@ -217,7 +220,7 @@ class VeloSparkBleServer(
     fun logStatusDump() {
         val status = getStatus()
         Log.i("VELOSPARK", "================== VELOSPARK STATUS DUMP ==================")
-        Log.i("VELOSPARK", "Sensor IPC Bound: ${status.isSensorBound}")
+        Log.i("VELOSPARK", "Sensor IPC Bound: ${status.isSensorBound} (${status.sensorProtocol})")
         Log.i("VELOSPARK", "Advertising Active: ${status.isAdvertising} (Device Name: '$DEVICE_NAME')")
         Log.i("VELOSPARK", "Connected Centrals (${status.connectedDevicesCount}): ${status.connectedDeviceAddresses}")
         Log.i("VELOSPARK", "Subscribed Centrals (${status.subscribedDevicesCount}): ${status.subscribedDeviceAddresses}")
