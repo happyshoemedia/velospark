@@ -337,6 +337,7 @@ See [service/README.md](service/README.md), [bridge/README.md](bridge/README.md)
 VeloSpark wouldn't exist without the groundwork shared by others in the indoor cycling maker community:
 
 * **[selalipop/grupetto](https://github.com/selalipop/grupetto)** — Documented Android Binder IPC binding (`IV1Interface`) to the console's internal `AffernetService` concurrently with native software without root or hardware modification.
+* **[doudar/grupetto](https://github.com/doudar/grupetto)** — Extended `grupetto` with BLE broadcasting and documented Bike+ (`IBikeInterface` / `titan`) `AffernetService` telemetry polling.
 * **[Imran S. Haque — PeloMon: Decoding Peloton](https://ihaque.org/posts/2020/10/15/pelomon-part-i-decoding-peloton/)** — Derived the two-piece polynomial power-to-speed regression (`P < 26W` and `P >= 26W`) used to compute virtual wheel speed from Watts.
 * **[avikohn/peleton-esp32s3-bridge](https://github.com/avikohn/peleton-esp32s3-bridge)** — Validated ESP32-S3 BLE bridge GATT requirements confirming sports watches expect companion Battery (`0x180F`) and Device Information (`0x180A`) services alongside Cycling Power (`0x1818`).
 
