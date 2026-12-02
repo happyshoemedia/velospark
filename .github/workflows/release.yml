@@ -107,6 +107,15 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          body: |
+            ### Which files should I download?
+            * **Peloton Console App**: `velospark-service-${{ github.ref_name }}.apk` *(standard release APK — only use `-debug.apk` if you need `adb` `ACTION_STATUS` / `INFO` diagnostic logs)*
+            * **ESP32-S3 Bridge**: Use the [Web Flasher](https://happyshoemedia.github.io/velospark/) in Chrome/Edge, or download `velospark-bridge-${{ github.ref_name }}-esp32s3-merged.bin` *(all-in-one firmware for `esptool` at offset `0x0`; `-bins.zip` is only needed if flashing partitions separately)*
+            * **Optional Diagnostics**: `velospark_probe.py` *(optional script to verify BLE & live packets)*
+
+            ### Upgrading from an earlier version?
+            * **Console App**: Run `adb install -r -g velospark-service-${{ github.ref_name }}.apk` *(if switching between `-debug.apk` and the release APK, run `adb uninstall com.happyshoemedia.velospark` first due to different signing keys)*.
+            * **ESP32-S3 Bridge**: Plug into USB-C and re-flash using the [Web Flasher](https://happyshoemedia.github.io/velospark/) *(takes ~30 seconds; your watch pairing stays intact)*.
           files: |
             artifacts/*
 
