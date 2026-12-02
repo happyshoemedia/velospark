@@ -346,7 +346,7 @@ VeloSpark wouldn't exist without the groundwork shared by others in the indoor c
 <a id="roadmap"></a>
 ## Roadmap
 
-To keep things simple and board-agnostic for `v0.1.0`, the bridge runs completely headless. One thing we'd like to add later is optional onboard LED/screen status cues on boards like the M5StickS3 (booting, scanning for `VeloSparkS`, upstream connected, and active client slots).
+To keep things simple and board-agnostic, the bridge currently runs completely headless. One thing we'd like to add later is optional onboard LED/screen status cues on boards like the M5StickS3 (booting, scanning for `VeloSparkS`, upstream connected, and active client slots).
 
 ---
 

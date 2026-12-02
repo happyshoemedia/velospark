@@ -10,8 +10,8 @@
 
 Streaming cycling metrics directly from an Android 11 bike console to a Garmin® sports watch hits two OS/hardware constraints: Android 11 enforces a rotating **Resolvable Private Address (RPA)** for sideloaded apps, and sports watches silently ignore RPA advertisements during sensor pairing. **VeloSpark Bridge** solves both cleanly in hardware:
 
-* **Upstream (`VeloSparkS` $\rightarrow$ `VeloSpark Bridge`)**: Automatically scans for `VeloSparkS` (`0x1818`), claims its single BLE client slot, and subscribes to `1.0 Hz` `0x2A63` notifications.
-* **Downstream (`VeloSpark Bridge` $\rightarrow$ Watch & Apps)**: Packages the live stream with Battery (`0x180F`) and Device Information (`0x180A`) services and broadcasts **`VeloSpark`** on a **static Public MAC** to up to **2 simultaneous clients** (e.g., a Garmin® watch + a cycling app like Zwift®).
+* **Upstream (`VeloSparkS` → `VeloSpark Bridge`)**: Automatically scans for `VeloSparkS` (`0x1818`), claims its single BLE client slot, and subscribes to `1.0 Hz` `0x2A63` notifications.
+* **Downstream (`VeloSpark Bridge` → Watch & Apps)**: Packages the live stream with Battery (`0x180F`) and Device Information (`0x180A`) services and broadcasts **`VeloSpark`** on a **static Public MAC** to up to **2 simultaneous clients** (e.g., a Garmin® watch + a cycling app like Zwift®).
 
 For the full ecosystem architecture, hardware baseline, and end-to-end setup, see the root **[README.md](../README.md)**.
 
@@ -76,7 +76,7 @@ We've personally tested **VeloSpark Bridge** on an **M5Stack® M5StickS3** (ESP3
 | **Max Concurrent Clients** | **2** | e.g., Sports Watch (Slot 1) + Cycling App (Slot 2). |
 | **Cycling Power (`0x1818`)** | Yes | `0x2A63` (Notify/Read), `0x2A65` (`0x0000000C`), `0x2A5D` (`0x05` Left Crank), `0x2902` CCCD. |
 | **Battery Service (`0x180F`)** | **Yes** | `0x2A19` (`100%`); required companion service for sports watch compatibility. |
-| **Device Info (`0x180A`)** | **Yes** | `0x2A29` (`VeloSpark`), `0x2A24` (`VeloSpark Bridge`), `0x2A25` (Public MAC), `0x2A26` (`0.1.0`). |
+| **Device Info (`0x180A`)** | **Yes** | `0x2A29` (`VeloSpark`), `0x2A24` (`VeloSpark Bridge`), `0x2A25` (Public MAC), `0x2A26` (`0.2.1`). |
 | **Notification Rate** | `1.0 Hz` (`0x2902` CCCD) | Forwards the 14-byte Little-Endian `0x2A63` payload (`Flags = 0x0030`: Wheel + Crank rev data). |
 
 For the byte-by-byte `0x2A63` payload specification, see the root **[README.md](../README.md#14-byte-0x2a63-cycling-power-measurement-payload-little-endian)**.
@@ -176,11 +176,11 @@ With both the console (`VeloSparkS`) and `VeloSpark Bridge` powered on, run **[V
 uv run --project probe python probe/velospark_probe.py
 ```
 *(Or, if you downloaded `velospark_probe.py` standalone from **[GitHub Releases](https://github.com/happyshoemedia/velospark/releases)**, run `uv run --isolated --no-project --with "bleak>=0.22.0,<4.0.0" velospark_probe.py`.)*
-`Probe` connects using **1 of the Bridge's 2 client slots** (leaving the `VeloSparkS` $\rightarrow$ `Bridge` link undisturbed), verifies the static Public MAC, GATT services (`0x1818`, `0x180F`, `0x180A`), and 5 live `0x2A63` packets, and **disconnects automatically**. *(If both `VeloSpark` and `VeloSparkS` appear during startup, `Probe` yields briefly so the Bridge claims `VeloSparkS`'s 1 slot first; to test `VeloSparkS` directly, unplug the Bridge from USB power and run the same command.)*
+`Probe` connects using **1 of the Bridge's 2 client slots** (leaving the `VeloSparkS` → `Bridge` link undisturbed), verifies the static Public MAC, GATT services (`0x1818`, `0x180F`, `0x180A`), and 5 live `0x2A63` packets, and **disconnects automatically**. *(If both `VeloSpark` and `VeloSparkS` appear during startup, `Probe` yields briefly so the Bridge claims `VeloSparkS`'s 1 slot first; to test `VeloSparkS` directly, unplug the Bridge from USB power and run the same command.)*
 
 ### Step 4: Pair Your Watch & Cycling Apps
 1. **On your Garmin® watch**:
-   * Open **Settings** $\rightarrow$ **Sensors & Accessories** $\rightarrow$ **Add New** $\rightarrow$ **Power** (or **Search All**).
+   * Open **Settings** → **Sensors & Accessories** → **Add New** → **Power** (or **Search All**).
    * Select **`VeloSpark`** once found. *(No wheel-size calibration is needed—Power sensors on the Epix Pro Gen 2 do not expose a Wheel Size setting, and VeloSpark's `0x2A63` virtual wheel revolutions use a standard `2096 mm` 700×23C circumference for watch speed and distance; apps like Zwift calculate speed from Watts.)*
 2. **On a secondary app (Optional — e.g., Zwift®)**:
    * Search for Power / Cadence over Bluetooth and select **`VeloSpark`** *(without a trailing `S`—pair `VeloSpark` rather than `VeloSparkS` so the Bridge keeps `VeloSparkS`'s 1 slot)*. Both your watch and the app receive live metrics simultaneously.

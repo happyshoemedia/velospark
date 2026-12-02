@@ -40,8 +40,8 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v6
-      - name: Run unit tests and build APKs
-        run: ./gradlew testDebugUnitTest assembleDebug assembleRelease
+      - name: Run unit tests, lint, and build APKs
+        run: ./gradlew testDebugUnitTest lintDebug assembleDebug assembleRelease
 
   bridge:
     name: VeloSpark Bridge (ESP32-S3)

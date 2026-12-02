@@ -252,7 +252,7 @@ adb install -r -g velospark-service-<tag>.apk
 * **Does `VeloSpark Service` survive a tablet reboot or sleep cycle?**
   Yes. `BootReceiver` handles `BOOT_COMPLETED`, `QUICKBOOT_POWERON`, and `MY_PACKAGE_REPLACED`, while `BikeSensorClient` and `VeloSparkBleServer` automatically recover from IPC or Bluetooth adapter restarts.
 * **It worked previously, but stopped reporting Power and Cadence after a Peloton console update.**
-  `VeloSpark Service` relies on the console's internal `AffernetService` IPC interface, which can change across OEM OS updates. Inspect `adb logcat -s VELOSPARK:W` (and run `ACTION_STATUS` + `adb logcat -d -s VELOSPARK:I`—if `Sensor IPC Bound: false` persists while pedaling alongside `VELOSPARK` binding error logs, rather than simple `0 W` idle readings, an OTA likely changed the IPC contract). Compare your console's OS/build version (**Settings → About Tablet**) against the [Tested & Verified Hardware / Software Baseline](../README.md#tested-baseline), and include both the build string and `logcat` excerpt if opening an issue or PR.
+  `VeloSpark Service` relies on the console's internal `AffernetService` IPC interface, which can change across OEM OS updates. Inspect `adb logcat -s VELOSPARK:W` (and run `ACTION_STATUS` + `adb logcat -d -s VELOSPARK:I`—if `Sensor IPC Bound: false` persists while pedaling alongside `VELOSPARK` binding error logs, rather than simple `0 W` idle readings, an OTA likely changed the IPC contract). Compare your console's OS/build version (**Settings → About Tablet**) against the [Tested Hardware & Software Baseline](../README.md#tested-baseline), and include both the build string and `logcat` excerpt if opening an issue or PR.
 
 ---
 

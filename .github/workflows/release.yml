@@ -109,7 +109,7 @@ jobs:
           generate_release_notes: true
           body: |
             ### Which files should I download?
-            * **Peloton Console App**: `velospark-service-${{ github.ref_name }}.apk` *(standard release APK — only use `-debug.apk` if you need `adb` `ACTION_STATUS` / `INFO` diagnostic logs)*
+            * **Peloton Console App**: `velospark-service-${{ github.ref_name }}.apk` *(standard release APK — only use `-debug.apk` if you need background `VELOSPARK:I` lifecycle/connection logs)*
             * **ESP32-S3 Bridge**: Use the [Web Flasher](https://happyshoemedia.github.io/velospark/) in Chrome/Edge, or download `velospark-bridge-${{ github.ref_name }}-esp32s3-merged.bin` *(all-in-one firmware for `esptool` at offset `0x0`; `-bins.zip` is only needed if flashing partitions separately)*
             * **Optional Diagnostics**: `velospark_probe.py` *(optional script to verify BLE & live packets)*
 
