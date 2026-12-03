@@ -42,7 +42,7 @@ import java.util.concurrent.ConcurrentHashMap
  * Android BLE Peripheral Server hosting Cycling Power Service (0x1818).
  *
  * Implements GATT specification according to ble-specs.md and standard BLE CPS expectations:
- * - Advertises "VeloSparkS" name and 0x1818 Service UUID in connectable mode.
+ * - Advertises "VeloSpark" name and 0x1818 Service UUID in connectable mode.
  * - Sensor Location (0x2A5D): uint8 = 0x05 (Left Crank).
  * - Cycling Power Feature (0x2A65): uint32 LE = 0x0000000C (Wheel & Crank Revs supported).
  * - Cycling Power Measurement (0x2A63): 14 bytes LE notification packet broadcast at 1.0 Hz cadence.
@@ -59,7 +59,7 @@ class VeloSparkBleServer(
 ) {
 
     companion object {
-        const val DEVICE_NAME = "VeloSparkS"
+        const val DEVICE_NAME = "VeloSpark"
 
         val CPS_SERVICE_UUID: UUID = UUID.fromString("00001818-0000-1000-8000-00805f9b34fb")
         val CPS_MEASUREMENT_UUID: UUID = UUID.fromString("00002A63-0000-1000-8000-00805f9b34fb")
@@ -849,8 +849,8 @@ class VeloSparkBleServer(
      * Starts BLE advertising for CPS (0x1818).
      *
      * Advertises:
-     * - Primary Packet: Name "VeloSparkS" + Service UUID 0x1818 (19 bytes total, within 31-byte legacy PDU)
-     * - Scan Response Packet: Name "VeloSparkS" + Service UUID 0x1818
+     * - Primary Packet: Name "VeloSpark" + Service UUID 0x1818 (18 bytes total, within 31-byte legacy PDU)
+     * - Scan Response Packet: Name "VeloSpark" + Service UUID 0x1818
      * This guarantees both passive and active BLE scanners receive both the identity and the
      * service UUID under all conditions without packet truncation.
      */

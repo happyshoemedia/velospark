@@ -376,7 +376,7 @@ void UpstreamClient::tick() {
                     scheduleBackoff("connect/subscribe failed");
                 }
             } else if (scanEnded || hasElapsedMs(now, stateEnteredMs_, SCAN_WINDOW_MS + 1000)) {
-                scheduleBackoff("VeloSparkS not found", false);
+                scheduleBackoff("VeloSpark not found", false);
             }
             break;
 

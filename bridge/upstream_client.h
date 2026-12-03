@@ -6,7 +6,7 @@
 namespace velospark {
 
 /**
- * Upstream BLE GATT Central that discovers "VeloSparkS" (0x1818),
+ * Upstream BLE GATT Central that discovers "VeloSpark" (0x1818),
  * claims its single client slot, subscribes to 0x2A63 notifications,
  * and forwards 14-byte payloads to BridgeServer with self-healing
  * exponential-backoff recovery.

@@ -11,7 +11,7 @@ namespace velospark {
  * - Battery Service (0x180F)
  * - Device Information Service (0x180A)
  *
- * Advertises "VeloSpark" on the ESP32-S3's static Public MAC and supports
+ * Advertises "VeloSparkP" on the ESP32-S3's static Public MAC and supports
  * up to MAX_DOWNSTREAM_CLIENTS (2) concurrent centrals.
  */
 class BridgeServer {

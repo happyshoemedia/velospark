@@ -6,8 +6,8 @@
 namespace velospark {
 
 // Advertised BLE names
-inline constexpr const char* BRIDGE_DEVICE_NAME = "VeloSpark";
-inline constexpr const char* CONSOLE_DEVICE_NAME = "VeloSparkS";
+inline constexpr const char* BRIDGE_DEVICE_NAME = "VeloSparkP";
+inline constexpr const char* CONSOLE_DEVICE_NAME = "VeloSpark";
 
 // Device Information Service (0x180A) metadata
 inline constexpr const char* DIS_MANUFACTURER = "VeloSpark";
