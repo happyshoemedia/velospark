@@ -2,14 +2,50 @@
 set -euo pipefail
 
 # Automates ESP32-S3 build with the NimBLE-Arduino 2.5.2 MAX_CONNECTIONS patch.
-# Usage: ./build.sh [arduino-cli upload args...]
-# Example: ./build.sh -p /dev/ttyACM0
+# Usage: ./build.sh [--mode cps|csc] [arduino-cli upload args...]
+# Example: ./build.sh --mode cps -p /dev/ttyACM0
+#          ./build.sh --mode csc -p /dev/ttyACM1
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
+MODE="cps"
+UPLOAD_ARGS=()
+while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+        --mode)
+            if [[ "$#" -lt 2 ]]; then
+                echo "Error: --mode requires an argument (cps or csc)" >&2
+                exit 1
+            fi
+            MODE="$2"
+            shift 2
+            ;;
+        --mode=*)
+            MODE="${1#*=}"
+            shift
+            ;;
+        *)
+            UPLOAD_ARGS+=("$1")
+            shift
+            ;;
+    esac
+done
+
+case "$MODE" in
+    cps) PROFILE_VALUE=1 ;;
+    csc) PROFILE_VALUE=2 ;;
+    *)
+        echo "Error: Invalid mode '$MODE'. Expected 'cps' or 'csc'." >&2
+        exit 1
+        ;;
+esac
+
+EXTRA_FLAGS="compiler.cpp.extra_flags=-DVELOSPARK_BRIDGE_PROFILE=${PROFILE_VALUE}"
+echo "Building VeloSpark Bridge profile: ${MODE} (VELOSPARK_BRIDGE_PROFILE=${PROFILE_VALUE})"
+
 # Initial compile downloads profile-pinned NimBLE-Arduino (2.5.2) before failing the #error guard if unpatched.
-if ! arduino-cli compile --profile esp32s3 .; then
+if ! arduino-cli compile --profile esp32s3 --build-property "$EXTRA_FLAGS" .; then
     patched=0
     for cfg in \
         "$HOME/.arduino15/internal/NimBLE-Arduino_2.5.2_"*/NimBLE-Arduino/src/nimconfig.h \
@@ -23,9 +59,9 @@ if ! arduino-cli compile --profile esp32s3 .; then
         echo "Error: Could not find NimBLE-Arduino 2.5.2 nimconfig.h to patch." >&2
         exit 1
     fi
-    arduino-cli compile --profile esp32s3 .
+    arduino-cli compile --profile esp32s3 --build-property "$EXTRA_FLAGS" .
 fi
 
-if [[ "$#" -gt 0 ]]; then
-    arduino-cli upload --profile esp32s3 "$@" .
+if [[ "${#UPLOAD_ARGS[@]}" -gt 0 ]]; then
+    arduino-cli upload --profile esp32s3 "${UPLOAD_ARGS[@]}" .
 fi

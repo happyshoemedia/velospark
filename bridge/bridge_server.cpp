@@ -12,6 +12,7 @@ namespace velospark {
 namespace {
 
 NimBLEServer* g_server = nullptr;
+#if VELOSPARK_BRIDGE_PROFILE == VELOSPARK_BRIDGE_PROFILE_CPS
 NimBLECharacteristic* g_cpsMeasChar = nullptr;
 uint8_t g_lastCpsPacket[CPS_MEASUREMENT_LEN] = {
     0x30, 0x00, // Flags: 0x0030 LE
@@ -21,6 +22,20 @@ uint8_t g_lastCpsPacket[CPS_MEASUREMENT_LEN] = {
     0x00, 0x00, // Cumulative Crank Revolutions
     0x00, 0x00  // Last Crank Event Time
 };
+#else
+NimBLECharacteristic* g_cscMeasChar = nullptr;
+uint8_t g_lastCscPacket[CSC_MEASUREMENT_LEN] = {
+    CSC_EXPECTED_FLAGS, // Flags: 0x03 (Wheel Rev + Crank Rev present)
+    0x00, 0x00, 0x00, 0x00, // Cumulative Wheel Revolutions
+    0x00, 0x00, // Last Wheel Event Time (1/1024 s)
+    0x00, 0x00, // Cumulative Crank Revolutions
+    0x00, 0x00  // Last Crank Event Time (1/1024 s)
+};
+bool g_hasWheelTimeInit = false;
+uint16_t g_prevWheelTime2048 = 0;
+uint32_t g_wheelTime2048Unwrapped = 0;
+uint32_t g_lastWheelSampleMs = 0;
+#endif
 std::atomic<bool> g_advDirty{false};
 uint32_t g_lastAdvCheckMs = 0;
 uint32_t g_advStartFailCount = 0;
@@ -174,6 +189,63 @@ class DownstreamServerCallbacks : public NimBLEServerCallbacks {
 
 DownstreamServerCallbacks g_serverCallbacks;
 
+#if VELOSPARK_BRIDGE_PROFILE == VELOSPARK_BRIDGE_PROFILE_CSC
+class ScControlPointCallbacks : public NimBLECharacteristicCallbacks {
+    void onWrite(NimBLECharacteristic* pCharacteristic, NimBLEConnInfo& /*connInfo*/) override {
+        // Keep NimBLE host task callback heap-free and Serial-free.
+        const NimBLEAttValue val = pCharacteristic->getValue();
+        if (val.size() < 1) {
+            return;
+        }
+        const uint8_t reqOpcode = val.data()[0];
+        uint8_t resp[3] = {0x10, reqOpcode, 0x02}; // Response Code, Req Op Code, Op Code Not Supported
+        pCharacteristic->setValue(resp, sizeof(resp));
+        pCharacteristic->indicate();
+    }
+};
+
+ScControlPointCallbacks g_scControlPointCallbacks;
+
+void encodeCscFromCps(const uint8_t* cpsData, uint8_t* outCsc) {
+    outCsc[0] = CSC_EXPECTED_FLAGS;
+    // Cumulative Wheel Revolutions (uint32 LE): 0x2A63[4..7] -> 0x2A5B[1..4]
+    std::memcpy(&outCsc[1], &cpsData[4], 4);
+
+    // Last Wheel Event Time: unwrap 1/2048 s (32.0 s wrap) to 1/1024 s (64.0 s wrap)
+    const uint16_t rawWheelTime2048 = static_cast<uint16_t>(cpsData[8]) |
+                                      (static_cast<uint16_t>(cpsData[9]) << 8);
+    const uint32_t nowMs = millis();
+    if (!g_hasWheelTimeInit) {
+        g_prevWheelTime2048 = rawWheelTime2048;
+        g_wheelTime2048Unwrapped = rawWheelTime2048;
+        g_lastWheelSampleMs = nowMs;
+        g_hasWheelTimeInit = true;
+    } else {
+        const uint16_t delta16 = static_cast<uint16_t>(rawWheelTime2048 - g_prevWheelTime2048);
+        uint32_t fullDelta = delta16;
+        if (delta16 != 0 && hasElapsedMs(nowMs, g_lastWheelSampleMs, 32000)) {
+            const uint32_t elapsedMs = nowMs - g_lastWheelSampleMs;
+            const uint32_t approxTicks = static_cast<uint32_t>((static_cast<uint64_t>(elapsedMs) * 2048ULL) / 1000ULL);
+            if (approxTicks > delta16) {
+                const uint32_t epochs = (approxTicks - delta16 + 32768U) / 65536U;
+                fullDelta += epochs * 65536U;
+            }
+        }
+        g_wheelTime2048Unwrapped += fullDelta;
+        g_prevWheelTime2048 = rawWheelTime2048;
+        if (delta16 != 0) {
+            g_lastWheelSampleMs = nowMs;
+        }
+    }
+    const uint16_t wheelTime1024 = static_cast<uint16_t>((g_wheelTime2048Unwrapped >> 1) & 0xFFFFU);
+    outCsc[5] = static_cast<uint8_t>(wheelTime1024 & 0xFFU);
+    outCsc[6] = static_cast<uint8_t>((wheelTime1024 >> 8) & 0xFFU);
+
+    // Cumulative Crank Revolutions (uint16 LE) + Last Crank Event Time (1/1024 s): 0x2A63[10..13] -> 0x2A5B[7..10]
+    std::memcpy(&outCsc[7], &cpsData[10], 4);
+}
+#endif
+
 } // namespace
 
 bool BridgeServer::begin() {
@@ -189,6 +261,7 @@ bool BridgeServer::begin() {
     g_server->setCallbacks(&g_serverCallbacks);
     g_server->advertiseOnDisconnect(false);
 
+#if VELOSPARK_BRIDGE_PROFILE == VELOSPARK_BRIDGE_PROFILE_CPS
     // 1. Cycling Power Service (0x1818)
     NimBLEService* cpsService = g_server->createService(NimBLEUUID(UUID_CPS_SERVICE));
     if (cpsService == nullptr) {
@@ -228,6 +301,52 @@ bool BridgeServer::begin() {
         Serial.println("[ERROR] Failed to start 0x1818 Cycling Power Service");
         return false;
     }
+#else
+    // 1. Cycling Speed and Cadence Service (0x1816) — never register 0x1818 in CSC build
+    NimBLEService* cscService = g_server->createService(NimBLEUUID(UUID_CSC_SERVICE));
+    if (cscService == nullptr) {
+        Serial.println("[ERROR] Failed to allocate 0x1816 service");
+        return false;
+    }
+    g_cscMeasChar = cscService->createCharacteristic(
+        NimBLEUUID(UUID_CSC_MEASUREMENT),
+        NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY
+    );
+    NimBLECharacteristic* cscFeatureChar = cscService->createCharacteristic(
+        NimBLEUUID(UUID_CSC_FEATURE),
+        NIMBLE_PROPERTY::READ
+    );
+    NimBLECharacteristic* sensorLocChar = cscService->createCharacteristic(
+        NimBLEUUID(UUID_SENSOR_LOCATION),
+        NIMBLE_PROPERTY::READ
+    );
+    NimBLECharacteristic* scControlPointChar = cscService->createCharacteristic(
+        NimBLEUUID(UUID_SC_CONTROL_POINT),
+        NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::INDICATE
+    );
+    if (g_cscMeasChar == nullptr || cscFeatureChar == nullptr ||
+        sensorLocChar == nullptr || scControlPointChar == nullptr) {
+        Serial.println("[ERROR] Failed to allocate 0x1816 characteristics");
+        return false;
+    }
+    g_cscMeasChar->setValue(g_lastCscPacket, CSC_MEASUREMENT_LEN);
+
+    uint8_t cscFeatureBytes[2] = {
+        static_cast<uint8_t>(CSC_FEATURE_VALUE & 0xFF),
+        static_cast<uint8_t>((CSC_FEATURE_VALUE >> 8) & 0xFF)
+    };
+    cscFeatureChar->setValue(cscFeatureBytes, sizeof(cscFeatureBytes));
+
+    uint8_t sensorLoc = SENSOR_LOCATION_LEFT_CRANK;
+    sensorLocChar->setValue(&sensorLoc, 1);
+
+    scControlPointChar->setCallbacks(&g_scControlPointCallbacks);
+
+    if (!cscService->start()) {
+        Serial.println("[ERROR] Failed to start 0x1816 Cycling Speed and Cadence Service");
+        return false;
+    }
+#endif
 
     // 2. Battery Service (0x180F) — required for Garmin watch compatibility
     NimBLEService* batService = g_server->createService(NimBLEUUID(UUID_BATTERY_SERVICE));
@@ -295,7 +414,7 @@ bool BridgeServer::begin() {
     }
 
     // Configure connectable advertising with Static Public MAC.
-    // Scan response ensures name + 0x1818 UUID fit cleanly in 31-byte legacy PDUs (target watches/apps use active scan).
+    // Scan response ensures name + service UUID fit cleanly in 31-byte legacy PDUs (target watches/apps use active scan).
     NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
     if (adv == nullptr) {
         Serial.println("[ERROR] Failed to obtain NimBLE advertising handle");
@@ -303,7 +422,11 @@ bool BridgeServer::begin() {
     }
     adv->enableScanResponse(true);
     adv->setName(BRIDGE_DEVICE_NAME);
+#if VELOSPARK_BRIDGE_PROFILE == VELOSPARK_BRIDGE_PROFILE_CPS
     adv->addServiceUUID(NimBLEUUID(UUID_CPS_SERVICE));
+#else
+    adv->addServiceUUID(NimBLEUUID(UUID_CSC_SERVICE));
+#endif
 
     if (!adv->start()) {
         Serial.println("[ERROR] Failed to start initial downstream advertising");
@@ -334,6 +457,7 @@ void BridgeServer::ensureAdvertising() {
 }
 
 void BridgeServer::publishMeasurement(const uint8_t* data, size_t length) {
+#if VELOSPARK_BRIDGE_PROFILE == VELOSPARK_BRIDGE_PROFILE_CPS
     if (!initialized_ || g_cpsMeasChar == nullptr || data == nullptr || length != CPS_MEASUREMENT_LEN) {
         return;
     }
@@ -342,9 +466,20 @@ void BridgeServer::publishMeasurement(const uint8_t* data, size_t length) {
     if (g_server != nullptr && g_server->getConnectedCount() > 0) {
         g_cpsMeasChar->notify();
     }
+#else
+    if (!initialized_ || g_cscMeasChar == nullptr || data == nullptr || length != CPS_MEASUREMENT_LEN) {
+        return;
+    }
+    encodeCscFromCps(data, g_lastCscPacket);
+    g_cscMeasChar->setValue(g_lastCscPacket, CSC_MEASUREMENT_LEN);
+    if (g_server != nullptr && g_server->getConnectedCount() > 0) {
+        g_cscMeasChar->notify();
+    }
+#endif
 }
 
 void BridgeServer::clearInstantaneousPower() {
+#if VELOSPARK_BRIDGE_PROFILE == VELOSPARK_BRIDGE_PROFILE_CPS
     if (!initialized_ || g_cpsMeasChar == nullptr) {
         return;
     }
@@ -353,6 +488,10 @@ void BridgeServer::clearInstantaneousPower() {
     g_lastCpsPacket[2] = 0x00;
     g_lastCpsPacket[3] = 0x00;
     g_cpsMeasChar->setValue(g_lastCpsPacket, CPS_MEASUREMENT_LEN);
+#else
+    // Reset wheel-time unwrapping state on upstream disconnect/stale timeout so reconnect resyncs cleanly.
+    g_hasWheelTimeInit = false;
+#endif
 }
 
 uint8_t BridgeServer::connectedCount() const {

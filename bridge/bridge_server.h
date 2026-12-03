@@ -7,11 +7,12 @@ namespace velospark {
 
 /**
  * Downstream BLE GATT Peripheral hosting:
- * - Cycling Power Service (0x1818)
+ * - Cycling Power Service (0x1818) when VELOSPARK_BRIDGE_PROFILE == CPS ("VeloSparkP")
+ * - Cycling Speed and Cadence Service (0x1816) when VELOSPARK_BRIDGE_PROFILE == CSC ("VeloSparkS")
  * - Battery Service (0x180F)
  * - Device Information Service (0x180A)
  *
- * Advertises "VeloSparkP" on the ESP32-S3's static Public MAC and supports
+ * Advertises on the ESP32-S3's static Public MAC and supports
  * up to MAX_DOWNSTREAM_CLIENTS (2) concurrent centrals.
  */
 class BridgeServer {

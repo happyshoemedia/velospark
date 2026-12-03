@@ -5,13 +5,31 @@
 
 namespace velospark {
 
+// Compile-time bridge profile selection (1 = CPS VeloSparkP, 2 = CSC VeloSparkS)
+#define VELOSPARK_BRIDGE_PROFILE_CPS 1
+#define VELOSPARK_BRIDGE_PROFILE_CSC 2
+
+#ifndef VELOSPARK_BRIDGE_PROFILE
+#define VELOSPARK_BRIDGE_PROFILE VELOSPARK_BRIDGE_PROFILE_CPS
+#endif
+
+#if VELOSPARK_BRIDGE_PROFILE != VELOSPARK_BRIDGE_PROFILE_CPS && \
+    VELOSPARK_BRIDGE_PROFILE != VELOSPARK_BRIDGE_PROFILE_CSC
+#error "VELOSPARK_BRIDGE_PROFILE must be VELOSPARK_BRIDGE_PROFILE_CPS (1) or VELOSPARK_BRIDGE_PROFILE_CSC (2)"
+#endif
+
 // Advertised BLE names
+#if VELOSPARK_BRIDGE_PROFILE == VELOSPARK_BRIDGE_PROFILE_CPS
 inline constexpr const char* BRIDGE_DEVICE_NAME = "VeloSparkP";
+inline constexpr const char* DIS_MODEL = "VeloSpark Bridge CPS";
+#else
+inline constexpr const char* BRIDGE_DEVICE_NAME = "VeloSparkS";
+inline constexpr const char* DIS_MODEL = "VeloSpark Bridge CSC";
+#endif
 inline constexpr const char* CONSOLE_DEVICE_NAME = "VeloSpark";
 
 // Device Information Service (0x180A) metadata
 inline constexpr const char* DIS_MANUFACTURER = "VeloSpark";
-inline constexpr const char* DIS_MODEL = "VeloSpark Bridge";
 inline constexpr const char* DIS_FIRMWARE_REV = "0.2.1";
 
 // Standard 16-bit Bluetooth SIG UUIDs
@@ -19,6 +37,11 @@ inline constexpr uint16_t UUID_CPS_SERVICE = 0x1818;
 inline constexpr uint16_t UUID_CPS_MEASUREMENT = 0x2A63;
 inline constexpr uint16_t UUID_CPS_FEATURE = 0x2A65;
 inline constexpr uint16_t UUID_SENSOR_LOCATION = 0x2A5D;
+
+inline constexpr uint16_t UUID_CSC_SERVICE = 0x1816;
+inline constexpr uint16_t UUID_CSC_MEASUREMENT = 0x2A5B;
+inline constexpr uint16_t UUID_CSC_FEATURE = 0x2A5C;
+inline constexpr uint16_t UUID_SC_CONTROL_POINT = 0x2A55;
 
 inline constexpr uint16_t UUID_BATTERY_SERVICE = 0x180F;
 inline constexpr uint16_t UUID_BATTERY_LEVEL = 0x2A19;
@@ -37,6 +60,11 @@ inline constexpr uint8_t BATTERY_LEVEL_USB_POWERED = 100;
 // 0x2A63 Cycling Power Measurement payload contract
 inline constexpr size_t CPS_MEASUREMENT_LEN = 14;
 inline constexpr uint16_t CPS_EXPECTED_FLAGS = 0x0030; // Wheel Rev + Crank Rev present
+
+// 0x2A5B Cycling Speed and Cadence Measurement payload contract
+inline constexpr uint16_t CSC_FEATURE_VALUE = 0x0003; // Bit 0 (Wheel Rev) + Bit 1 (Crank Rev)
+inline constexpr size_t CSC_MEASUREMENT_LEN = 11;
+inline constexpr uint8_t CSC_EXPECTED_FLAGS = 0x03; // Wheel Rev + Crank Rev present
 
 // Radio & ATT configuration (NimBLE-Arduino 2.x uses dBm directly)
 inline constexpr int8_t BLE_TX_POWER_DBM = 9;
