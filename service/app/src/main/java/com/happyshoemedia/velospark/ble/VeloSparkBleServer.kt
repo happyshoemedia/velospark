@@ -76,7 +76,7 @@ class VeloSparkBleServer(
         // Sensor Location payload: uint8 = 5 (Left Crank)
         private val SENSOR_LOCATION_VALUE: ByteArray = byteArrayOf(0x05)
 
-        private const val MAX_CONNECTED_CLIENTS = 1
+        private const val MAX_CONNECTED_CLIENTS = 2
         private const val INITIAL_ADVERTISE_RETRY_DELAY_MS = 2000L
         private const val MAX_ADVERTISE_RETRY_DELAY_MS = 30_000L
         private const val NOTIFICATION_IN_FLIGHT_TIMEOUT_MS = 900L
@@ -104,9 +104,10 @@ class VeloSparkBleServer(
     private val connectedDevices = ConcurrentHashMap<String, BluetoothDevice>()
     private val subscribedDevices = ConcurrentHashMap<String, BluetoothDevice>()
 
-    // Single-slot cached reference for allocation-free 1.0 Hz notification dispatch
-    @Volatile
-    private var primarySubscribedDevice: BluetoothDevice? = null
+    // Fixed-capacity snapshot for allocation-free 1.0 Hz multi-client notification dispatch
+    private val subscribedSnapshot = arrayOfNulls<BluetoothDevice>(MAX_CONNECTED_CLIENTS)
+    private var subscribedSnapshotCount = 0
+    private val dispatchTargets = arrayOfNulls<BluetoothDevice>(MAX_CONNECTED_CLIENTS)
 
     // Double-buffered 14-byte payloads + reusable sample holder for zero-allocation 1.0 Hz ticks
     private val packetBufferA = CpsMeasurementEncoder.encode(0, 0L, 0, 0, 0)
@@ -137,8 +138,11 @@ class VeloSparkBleServer(
     private var lastSpeedMph: Double = 0.0
     @Volatile
     private var totalPacketsNotified: Long = 0L
-    @Volatile
-    private var notificationInFlightSinceMs: Long = 0L
+
+    // Per-device notification in-flight tracking (fixed-size arrays for zero-allocation 1.0 Hz ticks)
+    private val inFlightLock = Any()
+    private val inFlightAddresses = arrayOfNulls<String>(MAX_CONNECTED_CLIENTS)
+    private val inFlightSinceMs = LongArray(MAX_CONNECTED_CLIENTS)
 
     private val adapterStateDispatcher = Dispatchers.Default.limitedParallelism(1)
 
@@ -365,6 +369,22 @@ class VeloSparkBleServer(
                 notifyClientPresenceChanged(presenceChanged)
                 if (accepted) {
                     Timber.i("Central connected: %s (status=%d, total=%d)", address, status, connectedCount)
+                    if (connectedCount < MAX_CONNECTED_CLIENTS) {
+                        scope.launch {
+                            synchronized(stateLock) {
+                                if (!isStopped &&
+                                    gattServer != null &&
+                                    bluetoothAdapter?.isEnabled == true &&
+                                    connectedDevices.size < MAX_CONNECTED_CLIENTS
+                                ) {
+                                    // Android 11 BLE controllers often halt connectable advertising on peripheral connect;
+                                    // reset flag so startAdvertisingLocked() keeps remaining slots discoverable.
+                                    isAdvertising = false
+                                    startAdvertisingLocked()
+                                }
+                            }
+                        }
+                    }
                 } else {
                     Timber.w("Rejecting extra central %s; max clients (%d) reached", address, MAX_CONNECTED_CLIENTS)
                     try {
@@ -375,20 +395,18 @@ class VeloSparkBleServer(
                 }
             } else if (newState == BluetoothGatt.STATE_DISCONNECTED) {
                 var remainingCount = 0
-                var isEmptyAfterDisconnect = false
                 var presenceChanged: Boolean? = null
                 val wasConnected = synchronized(stateLock) {
                     val removed = connectedDevices.remove(address) != null
                     if (subscribedDevices.remove(address) != null) {
-                        refreshPrimarySubscribedDevice()
+                        refreshSubscribedSnapshotLocked()
                     }
                     presenceChanged = syncClientPresenceLocked()
                     remainingCount = connectedDevices.size
-                    isEmptyAfterDisconnect = connectedDevices.isEmpty()
                     removed
                 }
                 notifyClientPresenceChanged(presenceChanged)
-                notificationInFlightSinceMs = 0L
+                clearNotificationInFlight(address, removeSlot = true)
                 Timber.i(
                     "Central disconnected: %s (status=%d, wasConnected=%b, remaining=%d)",
                     address,
@@ -396,12 +414,16 @@ class VeloSparkBleServer(
                     wasConnected,
                     remainingCount
                 )
-                if (wasConnected && isEmptyAfterDisconnect) {
+                if (wasConnected && remainingCount < MAX_CONNECTED_CLIENTS) {
                     scope.launch {
                         synchronized(stateLock) {
-                            if (!isStopped && gattServer != null && bluetoothAdapter?.isEnabled == true && connectedDevices.isEmpty()) {
+                            if (!isStopped &&
+                                gattServer != null &&
+                                bluetoothAdapter?.isEnabled == true &&
+                                connectedDevices.size < MAX_CONNECTED_CLIENTS
+                            ) {
                                 // Some Android 11 BLE controllers silently halt advertising on peripheral connect;
-                                // reset flag so startAdvertisingLocked() always ensures discoverability after disconnect.
+                                // reset flag so startAdvertisingLocked() always ensures discoverability while slots remain.
                                 isAdvertising = false
                                 startAdvertisingLocked()
                             }
@@ -525,7 +547,7 @@ class VeloSparkBleServer(
                     } else {
                         subscribedDevices.remove(address)
                     }
-                    refreshPrimarySubscribedDevice()
+                    refreshSubscribedSnapshotLocked()
                     subscribedCount = subscribedDevices.size
                     true
                 }
@@ -549,7 +571,7 @@ class VeloSparkBleServer(
         }
 
         override fun onNotificationSent(device: BluetoothDevice?, status: Int) {
-            notificationInFlightSinceMs = 0L
+            clearNotificationInFlight(device?.address, removeSlot = false)
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 Timber.w("GATT notification failed for %s (status=%d)", device?.address, status)
             }
@@ -574,18 +596,79 @@ class VeloSparkBleServer(
             if (trackedAddr != incomingAddress && !liveAddresses.contains(trackedAddr)) {
                 Timber.w("Pruning stale zombie GATT connection: %s", trackedAddr)
                 iterator.remove()
+                clearNotificationInFlight(trackedAddr, removeSlot = true)
                 if (subscribedDevices.remove(trackedAddr) != null) {
                     prunedSubscription = true
                 }
             }
         }
         if (prunedSubscription) {
-            refreshPrimarySubscribedDevice()
+            refreshSubscribedSnapshotLocked()
         }
     }
 
-    private fun refreshPrimarySubscribedDevice() {
-        primarySubscribedDevice = subscribedDevices.values.firstOrNull()
+    private fun refreshSubscribedSnapshotLocked() {
+        var idx = 0
+        for (device in subscribedDevices.values) {
+            if (idx >= MAX_CONNECTED_CLIENTS) break
+            subscribedSnapshot[idx++] = device
+        }
+        subscribedSnapshotCount = idx
+        while (idx < MAX_CONNECTED_CLIENTS) {
+            subscribedSnapshot[idx++] = null
+        }
+    }
+
+    private fun tryAcquireNotificationInFlight(address: String, nowMs: Long): Boolean {
+        synchronized(inFlightLock) {
+            var existingIdx = -1
+            var emptyIdx = -1
+            for (i in 0 until MAX_CONNECTED_CLIENTS) {
+                val tracked = inFlightAddresses[i]
+                if (tracked == address) {
+                    existingIdx = i
+                    break
+                }
+                if (tracked == null && emptyIdx == -1) {
+                    emptyIdx = i
+                }
+            }
+            val slot = if (existingIdx != -1) existingIdx else emptyIdx
+            if (slot != -1) {
+                val since = inFlightSinceMs[slot]
+                if (existingIdx != -1 && since != 0L && nowMs - since < NOTIFICATION_IN_FLIGHT_TIMEOUT_MS) {
+                    return false
+                }
+                inFlightAddresses[slot] = address
+                inFlightSinceMs[slot] = nowMs
+                return true
+            }
+            return true
+        }
+    }
+
+    private fun clearNotificationInFlight(address: String?, removeSlot: Boolean) {
+        if (address == null) return
+        synchronized(inFlightLock) {
+            for (i in 0 until MAX_CONNECTED_CLIENTS) {
+                if (inFlightAddresses[i] == address) {
+                    inFlightSinceMs[i] = 0L
+                    if (removeSlot) {
+                        inFlightAddresses[i] = null
+                    }
+                    break
+                }
+            }
+        }
+    }
+
+    private fun clearAllNotificationsInFlight() {
+        synchronized(inFlightLock) {
+            for (i in 0 until MAX_CONNECTED_CLIENTS) {
+                inFlightAddresses[i] = null
+                inFlightSinceMs[i] = 0L
+            }
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -902,7 +985,7 @@ class VeloSparkBleServer(
     internal fun broadcastTick(deltaSeconds: Double = 1.0) {
         val server: BluetoothGattServer?
         val char: BluetoothGattCharacteristic?
-        val targetDevice: BluetoothDevice?
+        val targetCount: Int
         val outPacket: ByteArray
         synchronized(stateLock) {
             if (isStopped) return
@@ -933,30 +1016,38 @@ class VeloSparkBleServer(
 
             server = gattServer
             char = measurementCharacteristic
-            targetDevice = primarySubscribedDevice
+            targetCount = subscribedSnapshotCount
+            for (i in 0 until targetCount) {
+                dispatchTargets[i] = subscribedSnapshot[i]
+            }
         }
 
-        if (server != null && char != null) {
+        if (server != null && char != null && targetCount > 0) {
             char.value = outPacket
-            if (targetDevice != null) {
-                val nowMs = SystemClock.elapsedRealtime()
-                val inFlightSince = notificationInFlightSinceMs
-                if (inFlightSince != 0L && nowMs - inFlightSince < NOTIFICATION_IN_FLIGHT_TIMEOUT_MS) {
-                    Timber.w("Skipping notify for %s; previous GATT notification still in flight", targetDevice.address)
-                    return
+            val nowMs = SystemClock.elapsedRealtime()
+            for (i in 0 until targetCount) {
+                val targetDevice = dispatchTargets[i]
+                dispatchTargets[i] = null
+                val targetAddress = targetDevice?.address ?: continue
+                if (!tryAcquireNotificationInFlight(targetAddress, nowMs)) {
+                    Timber.w("Skipping notify for %s; previous GATT notification still in flight", targetAddress)
+                    continue
                 }
                 try {
-                    notificationInFlightSinceMs = nowMs
                     if (server.notifyCharacteristicChanged(targetDevice, char, false)) {
                         totalPacketsNotified++
                     } else {
-                        notificationInFlightSinceMs = 0L
-                        Timber.w("Notify failed for %s", targetDevice.address)
+                        clearNotificationInFlight(targetAddress, removeSlot = false)
+                        Timber.w("Notify failed for %s", targetAddress)
                     }
                 } catch (e: Exception) {
-                    notificationInFlightSinceMs = 0L
-                    Timber.w(e, "Exception notifying central %s", targetDevice.address)
+                    clearNotificationInFlight(targetAddress, removeSlot = false)
+                    Timber.w(e, "Exception notifying central %s", targetAddress)
                 }
+            }
+        } else {
+            for (i in 0 until targetCount) {
+                dispatchTargets[i] = null
             }
         }
     }
@@ -1000,8 +1091,8 @@ class VeloSparkBleServer(
 
         connectedDevices.clear()
         subscribedDevices.clear()
-        primarySubscribedDevice = null
-        notificationInFlightSinceMs = 0L
+        refreshSubscribedSnapshotLocked()
+        clearAllNotificationsInFlight()
         return syncClientPresenceLocked()
     }
 
