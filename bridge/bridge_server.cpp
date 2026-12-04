@@ -32,6 +32,7 @@ uint8_t g_lastCscPacket[CSC_MEASUREMENT_LEN] = {
     0x00, 0x00  // Last Crank Event Time (1/1024 s)
 };
 bool g_hasWheelTimeInit = false;
+uint32_t g_prevWheelRevs = 0;
 uint16_t g_prevWheelTime2048 = 0;
 uint32_t g_wheelTime2048Unwrapped = 0;
 uint32_t g_lastWheelSampleMs = 0;
@@ -191,7 +192,7 @@ DownstreamServerCallbacks g_serverCallbacks;
 
 #if VELOSPARK_BRIDGE_PROFILE == VELOSPARK_BRIDGE_PROFILE_CSC
 class ScControlPointCallbacks : public NimBLECharacteristicCallbacks {
-    void onWrite(NimBLECharacteristic* pCharacteristic, NimBLEConnInfo& /*connInfo*/) override {
+    void onWrite(NimBLECharacteristic* pCharacteristic, NimBLEConnInfo& connInfo) override {
         // Keep NimBLE host task callback heap-free and Serial-free.
         const NimBLEAttValue val = pCharacteristic->getValue();
         if (val.size() < 1) {
@@ -200,7 +201,7 @@ class ScControlPointCallbacks : public NimBLECharacteristicCallbacks {
         const uint8_t reqOpcode = val.data()[0];
         uint8_t resp[3] = {0x10, reqOpcode, 0x02}; // Response Code, Req Op Code, Op Code Not Supported
         pCharacteristic->setValue(resp, sizeof(resp));
-        pCharacteristic->indicate();
+        pCharacteristic->indicate(connInfo.getConnHandle());
     }
 };
 
@@ -212,18 +213,24 @@ void encodeCscFromCps(const uint8_t* cpsData, uint8_t* outCsc) {
     std::memcpy(&outCsc[1], &cpsData[4], 4);
 
     // Last Wheel Event Time: unwrap 1/2048 s (32.0 s wrap) to 1/1024 s (64.0 s wrap)
+    const uint32_t wheelRevs = static_cast<uint32_t>(cpsData[4]) |
+                               (static_cast<uint32_t>(cpsData[5]) << 8) |
+                               (static_cast<uint32_t>(cpsData[6]) << 16) |
+                               (static_cast<uint32_t>(cpsData[7]) << 24);
     const uint16_t rawWheelTime2048 = static_cast<uint16_t>(cpsData[8]) |
                                       (static_cast<uint16_t>(cpsData[9]) << 8);
     const uint32_t nowMs = millis();
     if (!g_hasWheelTimeInit) {
+        g_prevWheelRevs = wheelRevs;
         g_prevWheelTime2048 = rawWheelTime2048;
         g_wheelTime2048Unwrapped = rawWheelTime2048;
         g_lastWheelSampleMs = nowMs;
         g_hasWheelTimeInit = true;
     } else {
         const uint16_t delta16 = static_cast<uint16_t>(rawWheelTime2048 - g_prevWheelTime2048);
+        const bool wheelMoved = (wheelRevs != g_prevWheelRevs) || (delta16 != 0);
         uint32_t fullDelta = delta16;
-        if (delta16 != 0 && hasElapsedMs(nowMs, g_lastWheelSampleMs, 32000)) {
+        if (wheelMoved && hasElapsedMs(nowMs, g_lastWheelSampleMs, 32000)) {
             const uint32_t elapsedMs = nowMs - g_lastWheelSampleMs;
             const uint32_t approxTicks = static_cast<uint32_t>((static_cast<uint64_t>(elapsedMs) * 2048ULL) / 1000ULL);
             if (approxTicks > delta16) {
@@ -232,8 +239,9 @@ void encodeCscFromCps(const uint8_t* cpsData, uint8_t* outCsc) {
             }
         }
         g_wheelTime2048Unwrapped += fullDelta;
+        g_prevWheelRevs = wheelRevs;
         g_prevWheelTime2048 = rawWheelTime2048;
-        if (delta16 != 0) {
+        if (wheelMoved) {
             g_lastWheelSampleMs = nowMs;
         }
     }

@@ -32,6 +32,7 @@ while [[ "$#" -gt 0 ]]; do
     esac
 done
 
+MODE="$(printf '%s' "$MODE" | tr '[:upper:]' '[:lower:]')"
 case "$MODE" in
     cps) PROFILE_VALUE=1 ;;
     csc) PROFILE_VALUE=2 ;;
