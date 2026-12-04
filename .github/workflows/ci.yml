@@ -59,5 +59,7 @@ jobs:
           "$HOME/.local/bin/arduino-cli" config init
           "$HOME/.local/bin/arduino-cli" core update-index
           "$HOME/.local/bin/arduino-cli" core install esp32:esp32@3.3.12
-      - name: Fetch profile libraries, patch NimBLE-Arduino, and compile
-        run: ./build.sh
+      - name: Fetch profile libraries, patch NimBLE-Arduino, and compile CPS + CSC
+        run: |
+          ./build.sh --mode cps
+          ./build.sh --mode csc

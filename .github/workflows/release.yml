@@ -74,17 +74,22 @@ jobs:
           "$HOME/.local/bin/arduino-cli" config init
           "$HOME/.local/bin/arduino-cli" core update-index
           "$HOME/.local/bin/arduino-cli" core install esp32:esp32@3.3.12
-      - name: Patch NimBLE-Arduino and compile firmware
+      - name: Patch NimBLE-Arduino and compile CPS + CSC firmware
         run: |
-          ./build.sh
-          arduino-cli compile --profile esp32s3 --output-dir dist .
+          ./build.sh --mode cps
+          arduino-cli compile --profile esp32s3 --build-property "compiler.cpp.extra_flags=-DVELOSPARK_BRIDGE_PROFILE=1" --output-dir dist-cps .
+          arduino-cli compile --profile esp32s3 --build-property "compiler.cpp.extra_flags=-DVELOSPARK_BRIDGE_PROFILE=2" --output-dir dist-csc .
       - name: Stage firmware release artifacts
         run: |
           mkdir -p release
-          if [[ -f dist/bridge.ino.merged.bin ]]; then
-            cp dist/bridge.ino.merged.bin "release/velospark-bridge-${GITHUB_REF_NAME}-esp32s3-merged.bin"
+          if [[ -f dist-cps/bridge.ino.merged.bin ]]; then
+            cp dist-cps/bridge.ino.merged.bin "release/velospark-bridge-cps-${GITHUB_REF_NAME}-esp32s3-merged.bin"
           fi
-          (cd dist && zip -r "../release/velospark-bridge-${GITHUB_REF_NAME}-esp32s3-bins.zip" *.bin)
+          (cd dist-cps && zip -r "../release/velospark-bridge-cps-${GITHUB_REF_NAME}-esp32s3-bins.zip" *.bin)
+          if [[ -f dist-csc/bridge.ino.merged.bin ]]; then
+            cp dist-csc/bridge.ino.merged.bin "release/velospark-bridge-csc-${GITHUB_REF_NAME}-esp32s3-merged.bin"
+          fi
+          (cd dist-csc && zip -r "../release/velospark-bridge-csc-${GITHUB_REF_NAME}-esp32s3-bins.zip" *.bin)
       - uses: actions/upload-artifact@v6
         with:
           name: bridge-firmware
@@ -110,7 +115,10 @@ jobs:
           body: |
             ### Which files should I download?
             * **Peloton Console App**: `velospark-service-${{ github.ref_name }}.apk` *(standard release APK — only use `-debug.apk` if you need background `VELOSPARK:I` lifecycle/connection logs)*
-            * **ESP32-S3 Bridge**: Use the [Web Flasher](https://happyshoemedia.github.io/velospark/) in Chrome/Edge, or download `velospark-bridge-${{ github.ref_name }}-esp32s3-merged.bin` *(all-in-one firmware for `esptool` at offset `0x0`; `-bins.zip` is only needed if flashing partitions separately)*
+            * **ESP32-S3 Bridges**: Use the [Web Flasher](https://happyshoemedia.github.io/velospark/) in Chrome/Edge to flash each board individually, or download the all-in-one `esptool` merged binaries (`offset 0x0`):
+              * `velospark-bridge-cps-${{ github.ref_name }}-esp32s3-merged.bin` — **CPS Bridge (`VeloSparkP`)**, Cycling Power (`0x1818`: Power + Cadence)
+              * `velospark-bridge-csc-${{ github.ref_name }}-esp32s3-merged.bin` — **CSC Bridge (`VeloSparkS`)**, optional second ESP32-S3 for Cycling Speed & Cadence (`0x1816`: virtual wheel Speed + Distance + Cadence)
+              * *(`-bins.zip` archives are only needed if flashing partitions separately)*
             * **Optional Diagnostics**: `velospark_probe.py` *(optional script to verify BLE & live packets)*
 
             ### Upgrading from an earlier version?
@@ -140,15 +148,17 @@ jobs:
         run: |
           mkdir -p _site/firmware
           cp docs/flasher/index.html _site/index.html
-          MERGED_BIN="firmware/velospark-bridge-${GITHUB_REF_NAME}-esp32s3-merged.bin"
-          if [[ ! -f "$MERGED_BIN" ]]; then
-            echo "Error: Expected $MERGED_BIN for ESP Web Tools manifest." >&2
+          CPS_BIN="firmware/velospark-bridge-cps-${GITHUB_REF_NAME}-esp32s3-merged.bin"
+          CSC_BIN="firmware/velospark-bridge-csc-${GITHUB_REF_NAME}-esp32s3-merged.bin"
+          if [[ ! -f "$CPS_BIN" || ! -f "$CSC_BIN" ]]; then
+            echo "Error: Expected $CPS_BIN and $CSC_BIN for ESP Web Tools manifests." >&2
             exit 1
           fi
-          cp "$MERGED_BIN" _site/firmware/velospark-bridge-esp32s3-merged.bin
-          cat > _site/manifest.json <<EOF
+          cp "$CPS_BIN" _site/firmware/velospark-bridge-cps-esp32s3-merged.bin
+          cp "$CSC_BIN" _site/firmware/velospark-bridge-csc-esp32s3-merged.bin
+          cat > _site/manifest-cps.json <<EOF
           {
-            "name": "VeloSpark Bridge",
+            "name": "VeloSpark Bridge CPS (VeloSparkP)",
             "version": "${GITHUB_REF_NAME}",
             "new_install_prompt_erase": true,
             "builds": [
@@ -156,7 +166,25 @@ jobs:
                 "chipFamily": "ESP32-S3",
                 "parts": [
                   {
-                    "path": "./firmware/velospark-bridge-esp32s3-merged.bin",
+                    "path": "./firmware/velospark-bridge-cps-esp32s3-merged.bin",
+                    "offset": 0
+                  }
+                ]
+              }
+            ]
+          }
+          EOF
+          cat > _site/manifest-csc.json <<EOF
+          {
+            "name": "VeloSpark Bridge CSC (VeloSparkS)",
+            "version": "${GITHUB_REF_NAME}",
+            "new_install_prompt_erase": true,
+            "builds": [
+              {
+                "chipFamily": "ESP32-S3",
+                "parts": [
+                  {
+                    "path": "./firmware/velospark-bridge-csc-esp32s3-merged.bin",
                     "offset": 0
                   }
                 ]

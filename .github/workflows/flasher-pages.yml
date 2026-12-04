@@ -38,11 +38,14 @@ jobs:
           mkdir -p _site/firmware
           cp docs/flasher/index.html _site/index.html
           gh release download "$TAG" \
-            --pattern "velospark-bridge-${TAG}-esp32s3-merged.bin" \
-            --output _site/firmware/velospark-bridge-esp32s3-merged.bin
-          cat > _site/manifest.json <<EOF
+            --pattern "velospark-bridge-cps-${TAG}-esp32s3-merged.bin" \
+            --output _site/firmware/velospark-bridge-cps-esp32s3-merged.bin
+          gh release download "$TAG" \
+            --pattern "velospark-bridge-csc-${TAG}-esp32s3-merged.bin" \
+            --output _site/firmware/velospark-bridge-csc-esp32s3-merged.bin
+          cat > _site/manifest-cps.json <<EOF
           {
-            "name": "VeloSpark Bridge",
+            "name": "VeloSpark Bridge CPS (VeloSparkP)",
             "version": "${TAG}",
             "new_install_prompt_erase": true,
             "builds": [
@@ -50,7 +53,25 @@ jobs:
                 "chipFamily": "ESP32-S3",
                 "parts": [
                   {
-                    "path": "./firmware/velospark-bridge-esp32s3-merged.bin",
+                    "path": "./firmware/velospark-bridge-cps-esp32s3-merged.bin",
+                    "offset": 0
+                  }
+                ]
+              }
+            ]
+          }
+          EOF
+          cat > _site/manifest-csc.json <<EOF
+          {
+            "name": "VeloSpark Bridge CSC (VeloSparkS)",
+            "version": "${TAG}",
+            "new_install_prompt_erase": true,
+            "builds": [
+              {
+                "chipFamily": "ESP32-S3",
+                "parts": [
+                  {
+                    "path": "./firmware/velospark-bridge-csc-esp32s3-merged.bin",
                     "offset": 0
                   }
                 ]
