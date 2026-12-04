@@ -1,6 +1,6 @@
 # VeloSpark Service
 
-**VeloSpark Service** (`VeloSparkS`) is the headless Android 11 foreground service for **[VeloSpark](../README.md)**. Running silently on a compatible Peloton® console (`PLTN-RB1VO` verified baseline; experimental `PLTN-TTR01` / `titan` Bike+ support), it reads live Power and Cadence from the console's internal sensor service, derives virtual wheel Speed and Distance, and broadcasts them over Bluetooth Low Energy (Cycling Power Service `0x1818`) with no UI or manual setup.
+**VeloSpark Service** (`VeloSpark`) is the headless Android 11 foreground service for **[VeloSpark](../README.md)**. Running silently on a compatible Peloton® console (`PLTN-RB1VO` verified baseline; experimental `PLTN-TTR01` / `titan` Bike+ support), it reads live Power and Cadence from the console's internal sensor service, derives virtual wheel Speed and Distance, and broadcasts them over Bluetooth Low Energy (Cycling Power Service `0x1818`) with no UI or manual setup.
 
 ---
 
@@ -8,8 +8,8 @@
 
 Android 11 forces all sideloaded apps to advertise BLE using a rotating **Resolvable Private Address (RPA)**, which Garmin® sports watches and cycling head units silently filter out during sensor pairing. Instead of fighting locked OEM tablet permissions, **VeloSpark Service** focuses on doing one job reliably:
 
-* **On the Bike Tablet (`VeloSpark Service`)**: Reads live sensor metrics over Android Binder IPC and advertises **`VeloSparkS`** (`0x1818`) over Android's native **RPA BLE**.
-* **Into the Bridge (`VeloSpark Bridge`)**: **[VeloSpark Bridge](../bridge/)** (ESP32-S3) automatically connects to `VeloSparkS`'s single BLE client slot, adds the companion GATT services watches expect (`0x180F` Battery, `0x180A` Device Info), and re-broadcasts **`VeloSpark`** on a **static Public MAC address**.
+* **On the Bike Tablet (`VeloSpark Service`)**: Reads live sensor metrics over Android Binder IPC and advertises **`VeloSpark`** (`0x1818`) over Android's native **RPA BLE** with **2 client slots**.
+* **Into the Bridges (`VeloSpark Bridge`)**: **[VeloSpark Bridge](../bridge/)** (ESP32-S3) automatically connects to `VeloSpark`, adds the companion GATT services watches expect (`0x180F` Battery, `0x180A` Device Info), and re-broadcasts on **static Public MAC addresses** as **`VeloSparkP`** (`0x1818` CPS) and/or **`VeloSparkS`** (`0x1816` CSC).
 
 For the full ecosystem architecture, hardware baseline, and end-to-end setup, see the root **[README.md](../README.md)**.
 
@@ -21,8 +21,8 @@ flowchart LR
     V2["AffernetService (IBikeInterface / Bike+)"] -->|"Client-Gated Poll (2.0 Hz / 0 Hz Idle)"| Client
     Client -->|"Watts + RPM (Zero-Alloc)"| Model["PowerSpeedModel & CyclingTelemetryIntegrator"]
     Model -->|"1.0 Hz Snapshot"| Encoder["CpsMeasurementEncoder (14B 0x2A63)"]
-    Encoder -->|"GATT Notify"| BLE["VeloSparkBleServer (VeloSparkS - RPA)"]
-    BLE -->|"0x1818 (1 Client Slot)"| Bridge["VeloSpark Bridge (ESP32-S3)"]
+    Encoder -->|"GATT Notify"| BLE["VeloSparkBleServer (VeloSpark - RPA)"]
+    BLE -->|"0x1818 (2 Client Slots)"| Bridge["VeloSpark Bridges (VeloSparkP CPS / VeloSparkS CSC)"]
 ```
 
 ---
@@ -41,7 +41,7 @@ flowchart LR
 | **`PowerSpeedModel`** | Implements the two-piece PeloMon polynomial regression (by Imran Haque; `P < 26W` and `P >= 26W`) to derive virtual wheel speed (mph) from instantaneous Watts. |
 | **`CyclingTelemetryIntegrator`** | Integrates cumulative wheel revolutions (`2096 mm` circumference, `1/2048 s` event clock) and cumulative crank revolutions (`1/1024 s` event clock) using precision-bounded fractional accumulators and 16-bit/32-bit rollover handling. |
 | **`CpsMeasurementEncoder`** | Encodes the 14-byte Little-Endian `0x2A63` Cycling Power Measurement payload (`Flags = 0x0030`) directly into double-buffered byte arrays without intermediate `ByteBuffer` allocations. |
-| **`VeloSparkBleServer`** | Manages `BluetoothGattServer` and `BluetoothLeAdvertiser`, sets the local name to `VeloSparkS` in-memory (zero `SharedPreferences`/disk I/O), enforces the 1-client connection cap, validates ATT offsets & `0x2902` CCCD writes, and drives the allocation-free, drift-free `1.0 Hz` notification loop (`SystemClock.elapsedRealtime()`). |
+| **`VeloSparkBleServer`** | Manages `BluetoothGattServer` and `BluetoothLeAdvertiser`, sets the local name to `VeloSpark` in-memory (zero `SharedPreferences`/disk I/O), enforces the 2-client connection cap, validates ATT offsets & `0x2902` CCCD writes, and drives the allocation-free, drift-free `1.0 Hz` notification loop (`SystemClock.elapsedRealtime()`). |
 
 ### Core Design Principles
 * **100% Headless on the Bike**: Zero activities, overlays, window permissions (`SYSTEM_ALERT_WINDOW`), or `INTERNET` permission. Live classes, "Just Ride", and entertainment apps run normally.
@@ -52,8 +52,8 @@ flowchart LR
 * **Minimal Release-Safe Logging**: Uses a unified `VELOSPARK` `Timber` tag (`INFO+` in debug, `WARN+` in release, without `Throwable` stack-trace generation overhead) with zero disk I/O and zero 1 Hz telemetry logging. Release builds suppress background `Timber.i` lifecycle/connection logs at runtime while keeping on-demand `ACTION_STATUS` (`Log.i`) state dumps available alongside `adb shell pidof`, `VELOSPARK:W`, and `VeloSpark Probe`.
 
 ### Intentional Trade-Offs
-1. **Instant Turn-On-and-Ride Readiness (`PARTIAL_WAKE_LOCK` & 1.0 Hz Ticker)**: BLE advertising (`VeloSparkS`) runs in hardware 24/7, while the CPU `PARTIAL_WAKE_LOCK` and `1.0 Hz` telemetry ticker are active whenever a BLE central is connected. Because `VeloSpark Bridge` stays USB-powered 24/7 and claims `VeloSparkS`'s single slot, the console remains ready for instant turn-on-and-ride telemetry with zero wakeup or reconnect delay (while still allowing the console to sleep if the Bridge is unplugged).
-2. **Required `VeloSparkS` Identity (In-Memory Adapter Name)**: `VeloSpark Bridge` and `VeloSpark Probe` require the exact advertised name `"VeloSparkS"`. Because Android 11's `BluetoothLeAdvertiser` (`setIncludeDeviceName(true)`) reads the system Bluetooth adapter name, `VeloSparkBleServer` sets `bluetoothAdapter.name = "VeloSparkS"` in-memory (zero `SharedPreferences`/disk I/O) and restores the previous name on `stop()`.
+1. **Instant Turn-On-and-Ride Readiness (`PARTIAL_WAKE_LOCK` & 1.0 Hz Ticker)**: BLE advertising (`VeloSpark`) runs in hardware whenever a client slot is free, while the CPU `PARTIAL_WAKE_LOCK` and `1.0 Hz` telemetry ticker are active whenever a BLE central is connected. Because `VeloSpark Bridge` stays USB-powered 24/7 and stays connected to `VeloSpark`, the console remains ready for instant turn-on-and-ride telemetry with zero wakeup or reconnect delay (while still allowing the console to sleep if the bridges are unplugged).
+2. **Required `VeloSpark` Identity (In-Memory Adapter Name)**: `VeloSpark Bridge` and `VeloSpark Probe` require the exact advertised name `"VeloSpark"`. Because Android 11's `BluetoothLeAdvertiser` (`setIncludeDeviceName(true)`) reads the system Bluetooth adapter name, `VeloSparkBleServer` sets `bluetoothAdapter.name = "VeloSpark"` in-memory (zero `SharedPreferences`/disk I/O) and restores the previous name on `stop()`.
 3. **Stale-Telemetry Guard Without Forced Unbind**: `BikeSensorClient` zeroes readings immediately on empty frames (`present == 0` / `hasData == 0`) or after `3000 ms` without a fresh V1 `onTransact` or V2 poll update, and rebinds only on real transport/process failures (`onServiceDisconnected`, `onBindingDied`, `onNullBinding`, `DeathRecipient`, bind/handshake timeouts, or V2 `DEAD_OBJECT` / 5 consecutive `TRANSPORT_ERROR`s)—avoiding proactive unbind/rebind churn when `AffernetService` is legitimately idle or V2 polling is paused at `0 Hz`.
 4. **Android 11 Install-Time Permissions**: Targets the `PLTN-RB1VO` Android 11 (API 30) baseline (`adb install -g`) without Android 12+ runtime permission prompts or unused `SDK_INT >= 31` UI flows in a 100% headless daemon.
 5. **Static Notification Text**: Keeps a single low-priority notification string (`strings.xml`) with zero `NotificationManager.notify()` updates during BT/IPC transitions.
@@ -75,13 +75,13 @@ We've only tested **VeloSpark Service** on our `PLTN-RB1VO` Gen 2 console (Andro
 
 ## BLE & GATT Specification
 
-### GATT Profile (`VeloSparkS`)
+### GATT Profile (`VeloSpark`)
 
 | Property | Value | Notes |
 | :--- | :--- | :--- |
-| **Advertised Name** | `VeloSparkS` (10 chars) | Included in both `ADV_IND` (19 bytes total with `0x1818`, within the 31-byte legacy PDU budget) and `SCAN_RSP` for reliable passive and active discovery. |
+| **Advertised Name** | `VeloSpark` (9 chars) | Included in both `ADV_IND` (18 bytes total with `0x1818`, within the 31-byte legacy PDU budget) and `SCAN_RSP` for reliable passive and active discovery. |
 | **MAC Address Type** | Rotating RPA | Enforced by Android 11 for sideloaded apps. |
-| **Max Concurrent Clients** | **1** | Enforced in `VeloSparkBleServer` (extra centrals are rejected); occupied by `VeloSpark Bridge` whenever the bridge is powered on. |
+| **Max Concurrent Clients** | **2** | Enforced in `VeloSparkBleServer` (extra centrals are rejected); supports `VeloSparkP` (CPS) and `VeloSparkS` (CSC) bridges simultaneously. |
 | **Cycling Power (`0x1818`)** | Yes | `0x2A63` (Notify/Read), `0x2A65` (`0x0000000C`), `0x2A5D` (`0x05` Left Crank), `0x2902` CCCD. |
 | **Battery / Device Info (`0x180F` / `0x180A`)** | Omitted | Provided downstream by `VeloSpark Bridge` for sports watch compatibility. |
 | **Notification Rate** | `1.0 Hz` (`0x2902` CCCD) | 14-byte Little-Endian `0x2A63` payload (`Flags = 0x0030`: Wheel + Crank rev data). |
@@ -190,9 +190,9 @@ Run the encoder, power-to-speed model, and sensor client unit tests locally from
    ```text
    ================== VELOSPARK STATUS DUMP ==================
    Sensor IPC Bound: true (V1_CALLBACK)
-   Advertising Active: true (Device Name: 'VeloSparkS')
-   Connected Centrals (1): [11:22:33:44:55:66]
-   Subscribed Centrals (1): [11:22:33:44:55:66]
+   Advertising Active: true (Device Name: 'VeloSpark')
+   Connected Centrals (2): [28:84:85:77:E6:ED, 44:1B:F6:F5:61:C9]
+   Subscribed Centrals (2): [28:84:85:77:E6:ED, 44:1B:F6:F5:61:C9]
    Current Telemetry: 150 W | 82.0 RPM | 19.08 mph
    Total Packets Notified: 420
    ===========================================================
@@ -203,17 +203,17 @@ Run the encoder, power-to-speed model, and sensor client unit tests locally from
    From now on, `VeloSpark Service` runs silently in the background and restarts automatically whenever the console reboots or updates, while staying active across sleep cycles. *(Recommended: once verified, toggle **Wireless Debugging** back **OFF** in **Developer Options** to close the network `adb` port; you can re-enable it later if you ever need `adb` logs or updates.)*
 
 ### Step 4: Verify in Isolation with `VeloSpark Probe` (Optional)
-Because `VeloSparkS` accepts **1 active BLE client connection**, `VeloSpark Bridge` normally occupies that slot. To test `VeloSpark Service` directly:
-1. Temporarily unplug **VeloSpark Bridge** from USB power so `VeloSparkS`'s single slot is free.
-2. Run **[VeloSpark Probe](../probe/velospark_probe.py)** from the repository root (or using `--isolated` from `probe/`):
+Because `VeloSpark` accepts **2 active BLE client connections**, dual `VeloSparkP` + `VeloSparkS` bridges normally occupy both slots. To test `VeloSpark Service` directly:
+1. Temporarily unplug one **VeloSpark Bridge** from USB power so a `VeloSpark` slot is free.
+2. Run **[VeloSpark Probe](../probe/velospark_probe.py)** with `-t console` from the repository root (or using `--isolated` from `probe/`):
    ```bash
    # Windows 11 (PowerShell), macOS, or Linux — from repository root:
-   uv run --project probe python probe/velospark_probe.py
+   uv run --project probe python probe/velospark_probe.py -t console
 
    # Or from the probe/ directory (standalone zero-install):
-   uv run --isolated --no-project --with "bleak>=0.22.0,<4.0.0" velospark_probe.py
+   uv run --isolated --no-project --with "bleak>=0.22.0,<4.0.0" velospark_probe.py -t console
    ```
-3. `Probe` connects to `VeloSparkS` over RPA, validates `0x1818` and 5 live `0x2A63` packets, and **disconnects automatically** so the slot is open when you plug `VeloSpark Bridge` back in.
+3. `Probe` connects to `VeloSpark` over RPA, validates `0x1818` and 5 live `0x2A63` packets, and **disconnects automatically** so the slot is open when you plug the bridge back in.
 
 ---
 
@@ -245,10 +245,10 @@ adb install -r -g velospark-service-<tag>.apk
 
 ### Frequently Asked Questions
 
-* **Why do connection attempts fail or get rejected while `VeloSpark Bridge` is plugged in?**
-  `VeloSparkS` accepts **1 active client connection**. Whenever `VeloSpark Bridge` is powered on, it occupies that single slot and any additional connection attempt is rejected (`cancelConnection`)—this is normal and expected. Temporarily unplug `VeloSpark Bridge` from USB power to test `VeloSparkS` directly (and close any manual BLE scanner app such as *nRF Connect* when finished so `VeloSpark Bridge` can reclaim the single client slot).
-* **Can my sports watch pair directly to `VeloSparkS` without `VeloSpark Bridge`?**
-  No. Android 11 enforces a rotating RPA on sideloaded BLE peripherals, and Garmin® watches silently filter out RPA advertisements during sensor pairing. `VeloSpark Bridge` is required to bridge `VeloSparkS` onto a static Public MAC (`VeloSpark`).
+* **Why do connection attempts fail or get rejected while both `VeloSpark` bridges are plugged in?**
+  `VeloSpark` accepts **2 active client connections**. Whenever both `VeloSparkP` and `VeloSparkS` bridges are powered on, they occupy both slots and any additional connection attempt is rejected (`cancelConnection`)—this is normal and expected. Temporarily unplug one bridge from USB power to test `VeloSpark` directly with `velospark_probe.py -t console` (and close any manual BLE scanner app such as *nRF Connect* when finished so the bridge can reclaim its slot).
+* **Can my sports watch pair directly to `VeloSpark` without `VeloSpark Bridge`?**
+  No. Android 11 enforces a rotating RPA on sideloaded BLE peripherals, and Garmin® watches silently filter out RPA advertisements during sensor pairing. `VeloSpark Bridge` is required to bridge `VeloSpark` onto static Public MACs (`VeloSparkP` / `VeloSparkS`).
 * **Does `VeloSpark Service` survive a tablet reboot or sleep cycle?**
   Yes. `BootReceiver` handles `BOOT_COMPLETED`, `QUICKBOOT_POWERON`, and `MY_PACKAGE_REPLACED`, while `BikeSensorClient` and `VeloSparkBleServer` automatically recover from IPC or Bluetooth adapter restarts.
 * **It worked previously, but stopped reporting Power and Cadence after a Peloton console update.**
