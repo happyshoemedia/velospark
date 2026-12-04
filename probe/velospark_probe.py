@@ -145,12 +145,12 @@ CPS_FEATURE_BITS: dict[int, str] = {
 
 @dataclass(frozen=True, slots=True)
 class CPSMeasurement:
-    """Decoded 0x2A63 Cycling Power Measurement payload."""
+    """Decoded 0x2A63 (CPS) or 0x2A5B (CSC) measurement payload."""
 
     flags: int
     watts: int
     wheel_revs: int | None = None
-    wheel_time_2048: int | None = None
+    wheel_time_ticks: int | None = None
     crank_revs: int | None = None
     crank_time_1024: int | None = None
 
@@ -243,7 +243,7 @@ def decode_cps_measurement(data: bytes | bytearray | memoryview) -> CPSMeasureme
         flags=flags,
         watts=watts,
         wheel_revs=wheel_revs,
-        wheel_time_2048=wheel_time_2048,
+        wheel_time_ticks=wheel_time_2048,
         crank_revs=crank_revs,
         crank_time_1024=crank_time_1024,
     )
@@ -278,7 +278,7 @@ def decode_csc_measurement(data: bytes | bytearray | memoryview) -> CPSMeasureme
         flags=flags,
         watts=0,
         wheel_revs=wheel_revs,
-        wheel_time_2048=wheel_time_1024,
+        wheel_time_ticks=wheel_time_1024,
         crank_revs=crank_revs,
         crank_time_1024=crank_time_1024,
     )
@@ -291,7 +291,7 @@ class CPSMonitorState:
         "prev_crank_revs",
         "prev_crank_time_1024",
         "prev_wheel_revs",
-        "prev_wheel_time_2048",
+        "prev_wheel_time_ticks",
         "start_wheel_revs",
         "wheel_circ_m",
         "wheel_ticks_per_sec",
@@ -306,7 +306,7 @@ class CPSMonitorState:
         self.wheel_ticks_per_sec = wheel_ticks_per_sec
         self.start_wheel_revs: int | None = None
         self.prev_wheel_revs: int | None = None
-        self.prev_wheel_time_2048: int | None = None
+        self.prev_wheel_time_ticks: int | None = None
         self.prev_crank_revs: int | None = None
         self.prev_crank_time_1024: int | None = None
 
@@ -316,13 +316,13 @@ class CPSMonitorState:
         distance_m = 0.0
         cadence_rpm = 0.0
 
-        if meas.wheel_revs is not None and meas.wheel_time_2048 is not None:
+        if meas.wheel_revs is not None and meas.wheel_time_ticks is not None:
             if self.start_wheel_revs is None:
                 self.start_wheel_revs = meas.wheel_revs
 
-            if self.prev_wheel_revs is not None and self.prev_wheel_time_2048 is not None:
+            if self.prev_wheel_revs is not None and self.prev_wheel_time_ticks is not None:
                 d_revs = (meas.wheel_revs - self.prev_wheel_revs) & 0xFFFFFFFF
-                d_ticks = (meas.wheel_time_2048 - self.prev_wheel_time_2048) & 0xFFFF
+                d_ticks = (meas.wheel_time_ticks - self.prev_wheel_time_ticks) & 0xFFFF
                 if d_revs >= _UINT32_HALF:
                     # Upstream service restarted and reset cumulative wheel revolutions
                     self.start_wheel_revs = meas.wheel_revs
@@ -336,7 +336,7 @@ class CPSMonitorState:
             distance_m = total_revs * self.wheel_circ_m
 
             self.prev_wheel_revs = meas.wheel_revs
-            self.prev_wheel_time_2048 = meas.wheel_time_2048
+            self.prev_wheel_time_ticks = meas.wheel_time_ticks
 
         if meas.crank_revs is not None and meas.crank_time_1024 is not None:
             if self.prev_crank_revs is not None and self.prev_crank_time_1024 is not None:
@@ -459,6 +459,7 @@ async def discover_targets(scan_timeout: float, target_mode: str = "auto") -> Sc
     any_detected = asyncio.Event()
     cps_detected = asyncio.Event()
     csc_detected = asyncio.Event()
+    console_detected = asyncio.Event()
     both_bridges_detected = asyncio.Event()
     cps_ready = asyncio.Event()
     csc_ready = asyncio.Event()
@@ -501,6 +502,7 @@ async def discover_targets(scan_timeout: float, target_mode: str = "auto") -> Sc
                     break
             candidates.append(device)
             any_detected.set()
+            console_detected.set()
             if _has_complete_winrt_details(device):
                 console_ready.set()
 
@@ -517,12 +519,9 @@ async def discover_targets(scan_timeout: float, target_mode: str = "auto") -> Sc
                 adv_deadline = min(deadline, loop.time() + WINRT_ADV_COMPLETION_SECONDS)
                 await _wait_until(csc_ready, adv_deadline)
         elif target_mode == "console":
-            if await _wait_until(any_detected, deadline):
-                while result.console is None and loop.time() < deadline:
-                    await asyncio.sleep(0.05)
-                if result.console is not None and not console_ready.is_set():
-                    adv_deadline = min(deadline, loop.time() + WINRT_ADV_COMPLETION_SECONDS)
-                    await _wait_until(console_ready, adv_deadline)
+            if await _wait_until(console_detected, deadline) and not console_ready.is_set():
+                adv_deadline = min(deadline, loop.time() + WINRT_ADV_COMPLETION_SECONDS)
+                await _wait_until(console_ready, adv_deadline)
         elif await _wait_until(any_detected, deadline):
             # In auto mode, wait briefly so both VeloSparkP and VeloSparkS are discovered
             grace_deadline = min(deadline, loop.time() + CONSOLE_GRACE_SECONDS)
@@ -535,8 +534,8 @@ async def discover_targets(scan_timeout: float, target_mode: str = "auto") -> Sc
             if csc_detected.is_set() and not csc_ready.is_set():
                 await _wait_until(csc_ready, adv_deadline)
             if (
-                not cps_detected.is_set()
-                and not csc_detected.is_set()
+                console_detected.is_set()
+                and not both_bridges_detected.is_set()
                 and not console_ready.is_set()
             ):
                 await _wait_until(console_ready, adv_deadline)
@@ -836,8 +835,7 @@ async def _validate_csc_gatt(client: BleakClient, service_uuids: set[str]) -> bo
                 print(f"[PASS] Char 0x2A5D:    0x{loc_val:02X} ({loc_name})")
             else:
                 print(
-                    f"[FAIL] Char 0x2A5D:    0x{loc_val:02X} "
-                    f"({loc_name}; expected 0x05 Left Crank)"
+                    f"[FAIL] Char 0x2A5D:    0x{loc_val:02X} ({loc_name}; expected 0x05 Left Crank)"
                 )
                 all_ok = False
     except Exception as exc:
@@ -1006,7 +1004,7 @@ async def _verify_live_packets(
     if not subscribed:
         if last_exc is not None:
             raise last_exc
-        raise BleakError(f"Failed to subscribe to {CPS_MEAS}")
+        raise BleakError(f"Failed to subscribe to {meas_uuid}")
 
     disconnect_waiter: asyncio.Task[bool] | None = None
     if disconnected_event is not None:
@@ -1435,8 +1433,7 @@ async def run_probe(duration: int | None = None, target_mode: str = "auto") -> i
         scan_desc = f"{CONSOLE_NAME} (0x1818)"
     else:
         scan_desc = (
-            f"{CPS_BRIDGE_NAME} (0x1818), {CSC_BRIDGE_NAME} (0x1816), "
-            f"and {CONSOLE_NAME} (0x1818)"
+            f"{CPS_BRIDGE_NAME} (0x1818), {CSC_BRIDGE_NAME} (0x1816), and {CONSOLE_NAME} (0x1818)"
         )
     print(f"VeloSpark Probe: scanning for {scan_desc}...")
     scan = await _safe_discover_targets(SCAN_TIMEOUT_SECONDS, target_mode=target_mode)

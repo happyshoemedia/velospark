@@ -132,7 +132,7 @@ class TestDecodeCPSMeasurement(unittest.TestCase):
         self.assertEqual(meas.flags, 0x0030)
         self.assertEqual(meas.watts, 215)
         self.assertEqual(meas.wheel_revs, 123456)
-        self.assertEqual(meas.wheel_time_2048, 40960)
+        self.assertEqual(meas.wheel_time_ticks, 40960)
         self.assertEqual(meas.crank_revs, 900)
         self.assertEqual(meas.crank_time_1024, 20480)
 
@@ -215,34 +215,34 @@ class TestAddressInspection(unittest.TestCase):
     """Tests for Public MAC, Rotating RPA, Static Random, NRPA, and WinRT/BlueZ details."""
 
     def test_bluez_address_classifications(self) -> None:
-        pub = _bluez_device("AA:BB:CC:DD:EE:FF", "VeloSpark", "public")
+        pub = _bluez_device("AA:BB:CC:DD:EE:FF", "VeloSparkP", "public")
         self.assertEqual(probe.inspect_address_type(pub), ("public", "Public MAC"))
 
-        rpa = _bluez_device("5A:11:22:33:44:55", "VeloSparkS", "random")
+        rpa = _bluez_device("5A:11:22:33:44:55", "VeloSpark", "random")
         self.assertEqual(probe.inspect_address_type(rpa), ("rpa", "Rotating RPA"))
 
-        static_rnd = _bluez_device("DA-11-22-33-44-55", "VeloSparkS", "random")
+        static_rnd = _bluez_device("DA-11-22-33-44-55", "VeloSpark", "random")
         self.assertEqual(probe.inspect_address_type(static_rnd), ("random", "Static Random"))
 
-        nrpa = _bluez_device("1A:11:22:33:44:55", "VeloSparkS", "random")
+        nrpa = _bluez_device("1A:11:22:33:44:55", "VeloSpark", "random")
         self.assertEqual(
             probe.inspect_address_type(nrpa), ("random", "Non-Resolvable Private (NRPA)")
         )
 
     def test_winrt_and_unknown_backends(self) -> None:
         win_pub = BLEDevice(
-            "24:0A:C4:12:34:56", "VeloSpark", _RawAdvData(_WinRTAdvArgs(1, 0), None)
+            "24:0A:C4:12:34:56", "VeloSparkP", _RawAdvData(_WinRTAdvArgs(1, 0), None)
         )
         self.assertEqual(probe.inspect_address_type(win_pub), ("public", "Public MAC"))
 
         # SCAN_RSP arrived before ADV_IND (adv=None, scan!=None)
         win_scan_only = BLEDevice(
-            "62:11:22:33:44:55", "VeloSparkS", _RawAdvData(None, _WinRTAdvArgs(2, 1))
+            "62:11:22:33:44:55", "VeloSpark", _RawAdvData(None, _WinRTAdvArgs(2, 1))
         )
         self.assertFalse(probe._has_complete_winrt_details(win_scan_only))
         self.assertEqual(probe.inspect_address_type(win_scan_only), ("rpa", "Rotating RPA"))
 
-        unknown = BLEDevice("00000000-1111-2222-3333-444444444444", "VeloSpark", None)
+        unknown = BLEDevice("00000000-1111-2222-3333-444444444444", "VeloSparkP", None)
         self.assertEqual(
             probe.inspect_address_type(unknown), ("unknown", "Unavailable from OS backend")
         )
@@ -256,7 +256,7 @@ class TestDecodeCSCMeasurement(unittest.TestCase):
         meas = probe.decode_csc_measurement(raw)
         self.assertEqual(meas.flags, 0x03)
         self.assertEqual(meas.wheel_revs, 1234)
-        self.assertEqual(meas.wheel_time_2048, 2048)
+        self.assertEqual(meas.wheel_time_ticks, 2048)
         self.assertEqual(meas.crank_revs, 56)
         self.assertEqual(meas.crank_time_1024, 1024)
 
@@ -340,7 +340,7 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
             if char.uuid == probe.MANUFACTURER_NAME:
                 return bytearray(b"VeloSpark")
             if char.uuid == probe.MODEL_NUMBER:
-                return bytearray(b"VeloSpark Bridge")
+                return bytearray(b"VeloSpark Bridge CPS")
             return bytearray(struct.pack("<I", 0x0000000C))
 
         client.read_gatt_char.side_effect = _read_ok
@@ -588,10 +588,10 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(probe.main([]), 130)
 
     def test_check_address_bridge_and_console_verdicts(self) -> None:
-        bridge_pub = _bluez_device("24:0A:C4:00:00:01", "VeloSpark", "public")
-        bridge_rpa = _bluez_device("5A:00:00:00:00:01", "VeloSpark", "random")
-        console_pub = _bluez_device("24:0A:C4:00:00:02", "VeloSparkS", "public")
-        unknown_dev = BLEDevice("00000000-1111-2222-3333-444444444444", "VeloSpark", None)
+        bridge_pub = _bluez_device("24:0A:C4:00:00:01", "VeloSparkP", "public")
+        bridge_rpa = _bluez_device("5A:00:00:00:00:01", "VeloSparkP", "random")
+        console_pub = _bluez_device("24:0A:C4:00:00:02", "VeloSpark", "public")
+        unknown_dev = BLEDevice("00000000-1111-2222-3333-444444444444", "VeloSparkP", None)
 
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertTrue(probe._check_address(bridge_pub, is_bridge=True))
@@ -791,7 +791,7 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
                     if char.uuid == probe.MANUFACTURER_NAME:
                         return bytearray(b"VeloSpark")
                     if char.uuid == probe.MODEL_NUMBER:
-                        return bytearray(b"VeloSpark Bridge")
+                        return bytearray(b"VeloSpark Bridge CPS")
                     return bytearray(struct.pack("<I", 0x0000000C))
 
                 async def _start_notify(
@@ -835,7 +835,7 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
             self.assertIn(expected_msg, out.getvalue())
 
     async def test_duration_mode_streams_until_deadline_and_passes_verdict(self) -> None:
-        bridge_dev = _bluez_device("24:0A:C4:00:00:01", "VeloSpark", "public")
+        bridge_dev = _bluez_device("24:0A:C4:00:00:01", "VeloSparkP", "public")
         meas_char = _FakeChar(probe.CPS_MEAS, 10, ["read", "notify"])
         bridge_services = [
             _FakeService(
@@ -876,7 +876,7 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
             if char.uuid == probe.MANUFACTURER_NAME:
                 return bytearray(b"VeloSpark")
             if char.uuid == probe.MODEL_NUMBER:
-                return bytearray(b"VeloSpark Bridge")
+                return bytearray(b"VeloSpark Bridge CPS")
             return bytearray(struct.pack("<I", 0x0000000C))
 
         async def _start_notify(_char: _FakeChar, cb: Callable[[Any, bytearray], None]) -> None:
@@ -911,7 +911,7 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
         self.assertIn("monitoring for 1s", output)
         self.assertIn("[  7]", output)
         self.assertIn(
-            "VERDICT: PASS — VeloSpark healthy end-to-end (7 packets received over 1s)", output
+            "VERDICT: PASS — VeloSparkP healthy end-to-end (7 packets received over 1s)", output
         )
 
     async def test_validate_csc_gatt_and_profile_isolation(self) -> None:
@@ -1053,7 +1053,7 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
                     return bytearray([100])
                 if char.uuid == probe.MANUFACTURER_NAME:
                     return bytearray(b"VeloSpark")
-                return bytearray(b"VeloSpark Bridge")
+                return bytearray(b"VeloSpark Bridge CPS")
 
             async def _start_notify(char: _FakeChar, cb: Callable[[Any, bytearray], None]) -> None:
                 nonlocal sc_cb
@@ -1128,6 +1128,159 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
         self.assertIn(
             "OVERALL VERDICT: PASS — VeloSparkP and VeloSpark healthy.", out_one.getvalue()
         )
+
+    async def test_validate_sc_control_point_failure_cases(self) -> None:
+        # 1. Missing 0x2A55 characteristic
+        c = AsyncMock()
+        c.services = [_FakeService(probe.CSC_SVC, [])]
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertFalse(await probe._validate_sc_control_point(c))
+
+        # 2. Unexpected indication response (0x10 0x01 0x01 instead of 0x10 0x01 0x02)
+        sc_ctrl = _FakeChar(probe.SC_CTRL, 16, ["write", "indicate"])
+        c.services = [_FakeService(probe.CSC_SVC, [sc_ctrl])]
+        sc_cb: Callable[[Any, bytearray], None] | None = None
+
+        async def _start_notify(_char: _FakeChar, cb: Callable[[Any, bytearray], None]) -> None:
+            nonlocal sc_cb
+            sc_cb = cb
+
+        async def _write_bad_resp(char: _FakeChar, data: bytes, response: bool = False) -> None:
+            if sc_cb is not None:
+                sc_cb(char, bytearray([0x10, data[0], 0x01]))
+
+        c.start_notify.side_effect = _start_notify
+        c.write_gatt_char.side_effect = _write_bad_resp
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertFalse(await probe._validate_sc_control_point(c))
+
+        # 3. Indication timeout
+        c.write_gatt_char.side_effect = AsyncMock()
+        with (
+            patch.object(probe, "GATT_READ_TIMEOUT_SECONDS", 0.02),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertFalse(await probe._validate_sc_control_point(c))
+        c.stop_notify.assert_awaited()
+
+    async def test_discover_targets_explicit_modes(self) -> None:
+        cps_dev = _bluez_device("24:0A:C4:00:00:01", "VeloSparkP", "public")
+        csc_dev = _bluez_device("24:0A:C4:00:00:02", "VeloSparkS", "public")
+        console_dev = _bluez_device("5A:00:00:00:00:01", "VeloSpark", "random")
+
+        _FakeScanner.scripted_events = [
+            (0.0, cps_dev, _make_adv("VeloSparkP", [probe.CPS_SVC])),
+            (0.01, csc_dev, _make_adv("VeloSparkS", [probe.CSC_SVC])),
+            (0.02, console_dev, _make_adv("VeloSpark", [probe.CPS_SVC])),
+        ]
+
+        with (
+            patch.object(probe, "BleakScanner", _FakeScanner),
+            patch("velospark_probe.asyncio.sleep", AsyncMock()),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            res_cps = await probe.discover_targets(scan_timeout=1.0, target_mode="cps")
+            res_csc = await probe.discover_targets(scan_timeout=1.0, target_mode="csc")
+            res_console = await probe.discover_targets(scan_timeout=1.0, target_mode="console")
+
+        self.assertIs(res_cps.cps_bridge, cps_dev)
+        self.assertIs(res_csc.csc_bridge, csc_dev)
+        self.assertIs(res_console.console, console_dev)
+
+    async def test_csc_live_packet_failure_verdicts(self) -> None:
+        csc_dev = _bluez_device("24:0A:C4:00:00:02", "VeloSparkS", "public")
+        csc_meas = _FakeChar(probe.CSC_MEAS, 11, ["read", "notify"])
+        sc_ctrl = _FakeChar(probe.SC_CTRL, 16, ["write", "indicate"])
+        csc_services = [
+            _FakeService(
+                probe.CSC_SVC,
+                [
+                    csc_meas,
+                    _FakeChar(probe.CSC_FEAT, 12, ["read"]),
+                    _FakeChar(probe.SENSOR_LOC, 14, ["read"]),
+                    sc_ctrl,
+                ],
+            ),
+            _FakeService(probe.BATTERY_SVC, [_FakeChar(probe.BATTERY_LEVEL, 20, ["read"])]),
+            _FakeService(
+                probe.DEVICE_INFO_SVC,
+                [
+                    _FakeChar(probe.MANUFACTURER_NAME, 30, ["read"]),
+                    _FakeChar(probe.MODEL_NUMBER, 32, ["read"]),
+                ],
+            ),
+        ]
+
+        for emit_bad_flags, expected_msg in [
+            (True, "Flags != 0x03."),
+            (False, "no live 0x2A5B packets arrived from upstream"),
+        ]:
+
+            def _make_csc_client(
+                _target: Any, bad_flags: bool = emit_bad_flags, **_kwargs: Any
+            ) -> AsyncMock:
+                c = AsyncMock()
+                c.is_connected = False
+                c.services = csc_services
+                sc_cb: Callable[[Any, bytearray], None] | None = None
+
+                async def _connect() -> bool:
+                    c.is_connected = True
+                    return True
+
+                async def _disconnect() -> bool:
+                    c.is_connected = False
+                    return True
+
+                async def _read(char: _FakeChar) -> bytearray:
+                    if char.uuid == probe.CSC_FEAT:
+                        return bytearray(struct.pack("<H", 0x0003))
+                    if char.uuid == probe.SENSOR_LOC:
+                        return bytearray([0x05])
+                    if char.uuid == probe.BATTERY_LEVEL:
+                        return bytearray([100])
+                    if char.uuid == probe.MANUFACTURER_NAME:
+                        return bytearray(b"VeloSpark")
+                    return bytearray(b"VeloSpark Bridge CSC")
+
+                async def _start_notify(
+                    char: _FakeChar, cb: Callable[[Any, bytearray], None]
+                ) -> None:
+                    nonlocal sc_cb
+                    if char.uuid == probe.SC_CTRL:
+                        sc_cb = cb
+                        return
+                    if bad_flags:
+                        for i in range(5):
+                            pkt = struct.pack("<BIH", 0x01, 10 + i, (i + 1) * 1024)
+                            cb(csc_meas, bytearray(pkt))
+
+                async def _write(char: _FakeChar, data: bytes, response: bool = False) -> None:
+                    if char.uuid == probe.SC_CTRL and sc_cb is not None:
+                        sc_cb(char, bytearray([0x10, data[0], 0x02]))
+
+                c.connect.side_effect = _connect
+                c.disconnect.side_effect = _disconnect
+                c.read_gatt_char.side_effect = _read
+                c.start_notify.side_effect = _start_notify
+                c.write_gatt_char.side_effect = _write
+                return c
+
+            out = io.StringIO()
+            with (
+                patch.object(
+                    probe,
+                    "discover_targets",
+                    AsyncMock(return_value=probe.ScanResult(csc_bridge=csc_dev)),
+                ),
+                patch.object(probe, "BleakClient", side_effect=_make_csc_client),
+                patch.object(probe, "PACKET_TIMEOUT_SECONDS", 0.05),
+                patch.object(probe, "STREAM_DEADLINE_SECONDS", 0.05),
+                contextlib.redirect_stdout(out),
+            ):
+                rc = await probe.run_probe(target_mode="csc")
+            self.assertEqual(rc, 1)
+            self.assertIn(expected_msg, out.getvalue())
 
 
 if __name__ == "__main__":
