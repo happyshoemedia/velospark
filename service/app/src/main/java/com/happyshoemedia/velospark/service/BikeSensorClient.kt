@@ -129,6 +129,7 @@ class BikeSensorClient internal constructor(
     private var pendingBinder: IBinder? = null
     private var pendingProtocol: BikeProtocol? = null
     private var activeProtocol: BikeProtocol? = null
+    private var activeV2PollInFlight: AtomicBoolean? = null
     private var linkedDeathBinder: IBinder? = null
     private var linkedDeathRecipient: IBinder.DeathRecipient? = null
     private var hasBindRequested = false
@@ -146,7 +147,6 @@ class BikeSensorClient internal constructor(
     private var v2PollJob: Job? = null
     private var rebindDelayMs = INITIAL_REBIND_DELAY_MS
     private var consecutiveErrors = 0
-    private val v2PollInFlight = AtomicBoolean(false)
 
     private var loggedUnsupported = false
     private var loggedDeferred = false
@@ -444,7 +444,8 @@ class BikeSensorClient internal constructor(
             return
         }
 
-        val probe = pollV2TelemetryGuarded(binder)
+        val sessionInFlight = AtomicBoolean(false)
+        val probe = pollV2TelemetryGuarded(binder, sessionInFlight)
         synchronized(stateLock) {
             if (isStopped || pendingBinder !== binder) {
                 deathLink.recipient?.let { unlinkQuietly(binder, it) }
@@ -460,6 +461,7 @@ class BikeSensorClient internal constructor(
                     rebindDelayMs = INITIAL_REBIND_DELAY_MS
                     activeBinder = binder
                     activeProtocol = BikeProtocol.V2_POLLING
+                    activeV2PollInFlight = sessionInFlight
                     linkedDeathBinder = binder
                     linkedDeathRecipient = deathLink.recipient
                     consecutiveErrors = 0
@@ -608,13 +610,14 @@ class BikeSensorClient internal constructor(
             return
         }
         val binder = activeBinder ?: return
+        val inFlight = activeV2PollInFlight ?: return
         v2PollJob = scope.launch {
             if (initialDelayMs > 0L) {
                 delay(initialDelayMs)
             }
             var nextPollMs = clockMs()
             while (isActive) {
-                val result = pollV2TelemetryGuarded(binder)
+                val result = pollV2TelemetryGuarded(binder, inFlight)
                 val continueLoop = handleV2PollResult(binder, result)
                 if (!continueLoop) {
                     break
@@ -690,8 +693,11 @@ class BikeSensorClient internal constructor(
         }
     }
 
-    private suspend fun pollV2TelemetryGuarded(binder: IBinder): V2PollResult {
-        if (!v2PollInFlight.compareAndSet(false, true)) {
+    private suspend fun pollV2TelemetryGuarded(
+        binder: IBinder,
+        inFlight: AtomicBoolean
+    ): V2PollResult {
+        if (!inFlight.compareAndSet(false, true)) {
             return V2PollResult(V2PollOutcome.TRANSPORT_ERROR, diagnostic = "v2PollInFlight busy")
         }
         val deferred = CompletableDeferred<V2PollResult>()
@@ -705,12 +711,12 @@ class BikeSensorClient internal constructor(
                     deferred.completeExceptionally(t)
                 }
             } finally {
-                v2PollInFlight.set(false)
+                inFlight.set(false)
             }
         }
         workerJob.invokeOnCompletion { cause ->
             if (cause != null) {
-                v2PollInFlight.set(false)
+                inFlight.set(false)
                 if (!deferred.isCompleted) {
                     deferred.completeExceptionally(cause)
                 }
@@ -771,6 +777,7 @@ class BikeSensorClient internal constructor(
         pendingProtocol = null
         activeBinder = null
         activeProtocol = null
+        activeV2PollInFlight = null
         consecutiveErrors = 0
         isSensorBound = false
 

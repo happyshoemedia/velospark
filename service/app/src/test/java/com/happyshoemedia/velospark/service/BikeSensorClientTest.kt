@@ -508,6 +508,68 @@ class BikeSensorClientTest {
     }
 
     @Test
+    fun testV2HungPollOnOldBinderDoesNotBlockReboundSession() {
+        val nowMs = AtomicLong(1_000L)
+        val releaseHungPoll = CountDownLatch(1)
+        val hungPollEntered = CountDownLatch(1)
+        val oldBinder = FakeIBinder("com.onepeloton.affernetservice.IBikeInterface")
+        val newBinder = FakeIBinder("com.onepeloton.affernetservice.IBikeInterface")
+        val oldPollCount = AtomicInteger(0)
+
+        val ops = FakeSensorBinderOps(
+            onPollV2 = {
+                val n = oldPollCount.incrementAndGet()
+                when (n) {
+                    1 -> V2PollResult(V2PollOutcome.NO_DATA)
+                    2 -> {
+                        hungPollEntered.countDown()
+                        releaseHungPoll.await(5, TimeUnit.SECONDS)
+                        V2PollResult(V2PollOutcome.NO_DATA)
+                    }
+                    else -> V2PollResult(V2PollOutcome.DATA_PRESENT, rpm = 88L, powerCentiWatts = 21_500L)
+                }
+            }
+        )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val client = BikeSensorClient(
+                scope = scope,
+                detector = { BikeProtocol.V2_POLLING },
+                clockMs = { nowMs.get() },
+                binderOps = ops,
+                ioDispatcher = Dispatchers.IO,
+                pollTimeoutMs = 50L,
+                v2PollIntervalMs = 15L
+            )
+            client.start()
+            client.connection.onServiceConnected(null, oldBinder)
+            assertTrue(awaitCondition { client.isSensorBound })
+
+            client.setPollingActive(true)
+            assertTrue(hungPollEntered.await(2, TimeUnit.SECONDS))
+
+            // Old binder tears down after 5 timeouts while poll #2 is still blocked
+            assertTrue(awaitCondition(timeoutMs = 2_000L) { !client.isSensorBound && ops.unbindCount.get() >= 1 })
+            assertTrue(awaitCondition(timeoutMs = 2_000L) { ops.bindCount.get() >= 2 })
+
+            // Rebind to a new binder while oldBinder's poll is STILL blocked
+            client.connection.onServiceConnected(null, newBinder)
+            assertTrue(awaitCondition(timeoutMs = 2_000L) { client.isSensorBound })
+
+            val out = BikeSensorClient.TelemetrySample()
+            assertTrue(awaitCondition(timeoutMs = 2_000L) {
+                client.readCurrentTelemetry(out)
+                out.watts == 215 && out.rpm == 88.0
+            })
+
+            client.stop()
+        } finally {
+            releaseHungPoll.countDown()
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun testV2DeadObjectAndDescriptorMismatchTeardownImmediately() {
         val ops = FakeSensorBinderOps(
             onPollV2 = { V2PollResult(V2PollOutcome.NO_DATA) }
