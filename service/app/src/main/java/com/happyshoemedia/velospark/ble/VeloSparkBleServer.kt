@@ -369,19 +369,18 @@ class VeloSparkBleServer(
                 notifyClientPresenceChanged(presenceChanged)
                 if (accepted) {
                     Timber.i("Central connected: %s (status=%d, total=%d)", address, status, connectedCount)
-                    if (connectedCount < MAX_CONNECTED_CLIENTS) {
-                        scope.launch {
-                            synchronized(stateLock) {
-                                if (!isStopped &&
-                                    gattServer != null &&
-                                    bluetoothAdapter?.isEnabled == true &&
-                                    connectedDevices.size < MAX_CONNECTED_CLIENTS
-                                ) {
+                    scope.launch {
+                        synchronized(stateLock) {
+                            if (isStopped || gattServer == null) return@synchronized
+                            if (connectedDevices.size < MAX_CONNECTED_CLIENTS) {
+                                if (bluetoothAdapter?.isEnabled == true) {
                                     // Android 11 BLE controllers often halt connectable advertising on peripheral connect;
                                     // reset flag so startAdvertisingLocked() keeps remaining slots discoverable.
                                     isAdvertising = false
                                     startAdvertisingLocked()
                                 }
+                            } else if (isAdvertising) {
+                                stopAdvertisingLocked()
                             }
                         }
                     }

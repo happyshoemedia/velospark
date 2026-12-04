@@ -230,7 +230,8 @@ void encodeCscFromCps(const uint8_t* cpsData, uint8_t* outCsc) {
         const uint16_t delta16 = static_cast<uint16_t>(rawWheelTime2048 - g_prevWheelTime2048);
         const bool wheelMoved = (wheelRevs != g_prevWheelRevs) || (delta16 != 0);
         uint32_t fullDelta = delta16;
-        if (wheelMoved && hasElapsedMs(nowMs, g_lastWheelSampleMs, 32000)) {
+        // Gate at half the 32.0 s wrap period so upstream BLE latency jitter near 32.0 s never misses an epoch.
+        if (wheelMoved && hasElapsedMs(nowMs, g_lastWheelSampleMs, 16000)) {
             const uint32_t elapsedMs = nowMs - g_lastWheelSampleMs;
             const uint32_t approxTicks = static_cast<uint32_t>((static_cast<uint64_t>(elapsedMs) * 2048ULL) / 1000ULL);
             if (approxTicks > delta16) {
