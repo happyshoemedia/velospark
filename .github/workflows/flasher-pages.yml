@@ -26,15 +26,33 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v6
-      - name: Assemble GitHub Pages site from latest release
+      - id: check_release
+        name: Check latest release for CPS and CSC firmware assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG=$(gh release view --json tagName -q .tagName)
+          TAG=$(gh release view --json tagName -q .tagName || true)
           if [[ -z "$TAG" ]]; then
-            echo "Error: No published GitHub Release found." >&2
-            exit 1
+            echo "No published GitHub Release found; skipping Pages deploy."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          ASSETS=$(gh release view "$TAG" --json assets -q '.assets[].name')
+          CPS_ASSET="velospark-bridge-cps-${TAG}-esp32s3-merged.bin"
+          CSC_ASSET="velospark-bridge-csc-${TAG}-esp32s3-merged.bin"
+          if echo "$ASSETS" | grep -qx "$CPS_ASSET" && echo "$ASSETS" | grep -qx "$CSC_ASSET"; then
+            echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Latest release '$TAG' does not contain $CPS_ASSET and $CSC_ASSET; skipping Pages deploy until next release tag."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Assemble GitHub Pages site from latest release
+        if: steps.check_release.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.check_release.outputs.tag }}"
           mkdir -p _site/firmware
           cp docs/flasher/index.html _site/index.html
           gh release download "$TAG" \
@@ -80,8 +98,11 @@ jobs:
           }
           EOF
       - uses: actions/configure-pages@v6
+        if: steps.check_release.outputs.ready == 'true'
       - uses: actions/upload-pages-artifact@v5
+        if: steps.check_release.outputs.ready == 'true'
         with:
           path: _site
       - id: deployment
+        if: steps.check_release.outputs.ready == 'true'
         uses: actions/deploy-pages@v5
