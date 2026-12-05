@@ -71,7 +71,7 @@ inline constexpr int8_t BLE_TX_POWER_DBM = 9;
 inline constexpr uint16_t BLE_PREFERRED_MTU = 128;
 
 // Connection & resilience tuning
-inline constexpr uint8_t MAX_DOWNSTREAM_CLIENTS = 2; // Watch + secondary app (e.g. Zwift)
+inline constexpr uint8_t MAX_DOWNSTREAM_CLIENTS = 2; // Watch + secondary cycling app
 // 45 s (> 3 s connect + 30 s Bluetooth SIG ATT transaction timeout) avoids rebooting active downstream clients on upstream ATT stalls
 inline constexpr uint32_t WDT_TIMEOUT_MS = 45000;
 
