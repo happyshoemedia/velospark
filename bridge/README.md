@@ -83,7 +83,7 @@ We've personally tested **VeloSpark Bridge** on both an **M5Stack® M5StickS3** 
 | **Max Concurrent Clients** | **2** (Watch + App) | **2** (Watch + App) |
 | **Primary Cycling Service** | `0x1818` CPS (`0x2A63` Notify/Read, `0x2A65 = 0x0000000C`, `0x2A5D = 0x05`) | `0x1816` CSC (`0x2A5B` Notify/Read, `0x2A5C = 0x0003`, `0x2A5D = 0x05`, `0x2A55` SC Control Point) |
 | **Battery Service (`0x180F`)** | **Yes** (`0x2A19` = `100%`) | **Yes** (`0x2A19` = `100%`) |
-| **Device Info (`0x180A`)** | `0x2A29` (`VeloSpark`), `0x2A24` (`VeloSpark Bridge CPS`), `0x2A25` (Public MAC), `0x2A26` (`0.2.1`) | `0x2A29` (`VeloSpark`), `0x2A24` (`VeloSpark Bridge CSC`), `0x2A25` (Public MAC), `0x2A26` (`0.2.1`) |
+| **Device Info (`0x180A`)** | `0x2A29` (`VeloSpark`), `0x2A24` (`VeloSpark Bridge CPS`), `0x2A25` (Public MAC), `0x2A26` (`0.3.0`) | `0x2A29` (`VeloSpark`), `0x2A24` (`VeloSpark Bridge CSC`), `0x2A25` (Public MAC), `0x2A26` (`0.3.0`) |
 | **Notification Rate** | `1.0 Hz` (14-byte LE `0x2A63`, `Flags = 0x0030`) | `1.0 Hz` (11-byte LE `0x2A5B`, `Flags = 0x03`) |
 
 For the byte-by-byte `0x2A63` payload specification, see the root **[README.md](../README.md#14-byte-0x2a63-cycling-power-measurement-payload-little-endian)**.

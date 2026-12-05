@@ -30,7 +30,7 @@ inline constexpr const char* CONSOLE_DEVICE_NAME = "VeloSpark";
 
 // Device Information Service (0x180A) metadata
 inline constexpr const char* DIS_MANUFACTURER = "VeloSpark";
-inline constexpr const char* DIS_FIRMWARE_REV = "0.2.1";
+inline constexpr const char* DIS_FIRMWARE_REV = "0.3.0";
 
 // Standard 16-bit Bluetooth SIG UUIDs
 inline constexpr uint16_t UUID_CPS_SERVICE = 0x1818;
