@@ -54,7 +54,7 @@ flowchart LR
 ### Intentional Trade-Offs
 1. **Instant Turn-On-and-Ride Readiness (`PARTIAL_WAKE_LOCK` & 1.0 Hz Ticker)**: BLE advertising (`VeloSpark`) runs in hardware whenever a client slot is free, while the CPU `PARTIAL_WAKE_LOCK` and `1.0 Hz` telemetry ticker are active whenever a BLE central is connected. Because `VeloSpark Bridge` stays USB-powered 24/7 and stays connected to `VeloSpark`, the console remains ready for instant turn-on-and-ride telemetry with zero wakeup or reconnect delay (while still allowing the console to sleep if the bridges are unplugged).
 2. **Required `VeloSpark` Identity (In-Memory Adapter Name)**: `VeloSpark Bridge` and `VeloSpark Probe` require the exact advertised name `"VeloSpark"`. Because Android 11's `BluetoothLeAdvertiser` (`setIncludeDeviceName(true)`) reads the system Bluetooth adapter name, `VeloSparkBleServer` sets `bluetoothAdapter.name = "VeloSpark"` in-memory (zero `SharedPreferences`/disk I/O) and restores the previous name on `stop()`.
-3. **Stale-Telemetry Guard Without Forced Unbind**: `BikeSensorClient` zeroes readings immediately on empty frames (`present == 0` / `hasData == 0`) or after `3000 ms` without a fresh V1 `onTransact` or V2 poll update, and rebinds only on real transport/process failures (`onServiceDisconnected`, `onBindingDied`, `onNullBinding`, `DeathRecipient`, bind/handshake timeouts, or V2 `DEAD_OBJECT` / 5 consecutive `TRANSPORT_ERROR`s)—avoiding proactive unbind/rebind churn when `AffernetService` is legitimately idle or V2 polling is paused at `0 Hz`.
+3. **Stale-Telemetry Guard Without Forced Unbind**: `BikeSensorClient` zeroes readings immediately on empty frames (`present == 0` / `hasData == 0`) or after `3000 ms` without a fresh V1 `onTransact` or V2 poll update, and rebinds only on real transport/process failures (`onServiceDisconnected`, `onBindingDied`, `onNullBinding`, `DeathRecipient`, bind/handshake timeouts, or V2 `DEAD_OBJECT` / 5 consecutive `TRANSPORT_ERROR`s), avoiding proactive unbind/rebind churn when `AffernetService` is legitimately idle or V2 polling is paused at `0 Hz`.
 4. **Android 11 Install-Time Permissions**: Targets the `PLTN-RB1VO` Android 11 (API 30) baseline (`adb install -g`) without Android 12+ runtime permission prompts or unused `SDK_INT >= 31` UI flows in a 100% headless daemon.
 5. **Static Notification Text**: Keeps a single low-priority notification string (`strings.xml`) with zero `NotificationManager.notify()` updates during BT/IPC transitions.
 6. **Lean Unit-Test Dependencies**: Unit tests cover pure-Kotlin math, integration, `0x2A63` encoding, platform detection, and `BikeSensorClient` IPC state-machine logic (`JUnit 4` only via `SensorBinderOps`, zero Robolectric/Mockito bloat), while live `AffernetService` wire IPC and BLE GATT behavior are verified on-device via `ACTION_STATUS` and `VeloSpark Probe`.
@@ -207,7 +207,7 @@ Because `VeloSpark` accepts **2 active BLE client connections**, dual `VeloSpark
 1. Temporarily unplug one **VeloSpark Bridge** from USB power so a `VeloSpark` slot is free.
 2. Run **[VeloSpark Probe](../probe/velospark_probe.py)** with `-t console` from the repository root (or using `--isolated` from `probe/`):
    ```bash
-   # Windows 11 (PowerShell), macOS, or Linux — from repository root:
+   # Windows 11 (PowerShell), macOS, or Linux (from repository root):
    uv run --project probe python probe/velospark_probe.py -t console
 
    # Or from the probe/ directory (standalone zero-install):
@@ -221,7 +221,7 @@ Because `VeloSpark` accepts **2 active BLE client connections**, dual `VeloSpark
 
 ### Useful ADB Commands
 
-*(Note: Android 11 Wireless Debugging assigns a new connection port after a reboot or toggle. If `adb` reports no device found, check the current **IP & Port** under **Developer Options → Wireless Debugging** and run `adb connect <console-ip>:<connect-port>`—you do not need to re-pair.)*
+*(Note: Android 11 Wireless Debugging assigns a new connection port after a reboot or toggle. If `adb` reports no device found, check the current **IP & Port** under **Developer Options → Wireless Debugging** and run `adb connect <console-ip>:<connect-port>`. You do not need to re-pair.)*
 
 | Action | Copy-Paste Command |
 | :--- | :--- |
@@ -246,13 +246,13 @@ adb install -r -g velospark-service-<tag>.apk
 ### Frequently Asked Questions
 
 * **Why do connection attempts fail or get rejected while both `VeloSpark` bridges are plugged in?**
-  `VeloSpark` accepts **2 active client connections**. Whenever both `VeloSparkP` and `VeloSparkS` bridges are powered on, they occupy both slots and any additional connection attempt is rejected (`cancelConnection`)—this is normal and expected. Temporarily unplug one bridge from USB power to test `VeloSpark` directly with `velospark_probe.py -t console` (and close any manual BLE scanner app such as *nRF Connect* when finished so the bridge can reclaim its slot).
+  `VeloSpark` accepts **2 active client connections**. Whenever both `VeloSparkP` and `VeloSparkS` bridges are powered on, they occupy both slots and any additional connection attempt is rejected (`cancelConnection`). This is normal and expected. Temporarily unplug one bridge from USB power to test `VeloSpark` directly with `velospark_probe.py -t console` (and close any manual BLE scanner app such as *nRF Connect* when finished so the bridge can reclaim its slot).
 * **Can my sports watch pair directly to `VeloSpark` without `VeloSpark Bridge`?**
   No. Android 11 enforces a rotating RPA on sideloaded BLE peripherals, and Garmin® watches silently filter out RPA advertisements during sensor pairing. `VeloSpark Bridge` is required to bridge `VeloSpark` onto static Public MACs (`VeloSparkP` / `VeloSparkS`).
 * **Does `VeloSpark Service` survive a tablet reboot or sleep cycle?**
   Yes. `BootReceiver` handles `BOOT_COMPLETED`, `QUICKBOOT_POWERON`, and `MY_PACKAGE_REPLACED`, while `BikeSensorClient` and `VeloSparkBleServer` automatically recover from IPC or Bluetooth adapter restarts.
 * **It worked previously, but stopped reporting Power and Cadence after a Peloton console update.**
-  `VeloSpark Service` relies on the console's internal `AffernetService` IPC interface, which can change across OEM OS updates. Inspect `adb logcat -s VELOSPARK:W` (and run `ACTION_STATUS` + `adb logcat -d -s VELOSPARK:I`—if `Sensor IPC Bound: false` persists while pedaling alongside `VELOSPARK` binding error logs, rather than simple `0 W` idle readings, an OTA likely changed the IPC contract). Compare your console's OS/build version (**Settings → About Tablet**) against the [Tested Hardware & Software Baseline](../README.md#tested-baseline), and include both the build string and `logcat` excerpt if opening an issue or PR.
+  `VeloSpark Service` relies on the console's internal `AffernetService` IPC interface, which can change across OEM OS updates. Inspect `adb logcat -s VELOSPARK:W` (and run `ACTION_STATUS` + `adb logcat -d -s VELOSPARK:I`: if `Sensor IPC Bound: false` persists while pedaling alongside `VELOSPARK` binding error logs, rather than simple `0 W` idle readings, an OTA likely changed the IPC contract). Compare your console's OS/build version (**Settings → About Tablet**) against the [Tested Hardware & Software Baseline](../README.md#tested-baseline), and include both the build string and `logcat` excerpt if opening an issue or PR.
 
 ---
 

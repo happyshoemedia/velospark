@@ -115,9 +115,9 @@ jobs:
           body: |
             ### Which files should I download?
             * **Peloton Console App**: `velospark-service-${{ github.ref_name }}.apk` *(standard release APK — only use `-debug.apk` if you need background `VELOSPARK:I` lifecycle/connection logs)*
-            * **ESP32-S3 Bridges**: Use the [Web Flasher](https://happyshoemedia.github.io/velospark/) in Chrome/Edge to flash each board individually, or download the all-in-one `esptool` merged binaries (`offset 0x0`):
+            * **ESP32-S3 Bridges**: Use the [Web Flasher](https://happyshoemedia.github.io/velospark/) in Chrome/Edge to flash each board individually (run either profile on its own, or both together on separate ESP32-S3s), or download the all-in-one `esptool` merged binaries (`offset 0x0`):
               * `velospark-bridge-cps-${{ github.ref_name }}-esp32s3-merged.bin` — **CPS Bridge (`VeloSparkP`)**, Cycling Power (`0x1818`: Power + Cadence)
-              * `velospark-bridge-csc-${{ github.ref_name }}-esp32s3-merged.bin` — **CSC Bridge (`VeloSparkS`)**, optional second ESP32-S3 for Cycling Speed & Cadence (`0x1816`: virtual wheel Speed + Distance + Cadence)
+              * `velospark-bridge-csc-${{ github.ref_name }}-esp32s3-merged.bin` — **CSC Bridge (`VeloSparkS`)**, Cycling Speed & Cadence (`0x1816`: virtual wheel Speed + Distance + Cadence)
               * *(`-bins.zip` archives are only needed if flashing partitions separately)*
             * **Optional Diagnostics**: `velospark_probe.py` *(optional script to verify BLE & live packets)*
 

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>VeloSpark Bridge — Web Flasher</title>
+  <title>VeloSpark Bridge - Web Flasher</title>
   <script
     type="module"
     src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"
@@ -76,35 +76,35 @@
 </head>
 <body>
   <main>
-    <h1>VeloSpark Bridge — Web Flasher</h1>
+    <h1>VeloSpark Bridge - Web Flasher</h1>
     <p>
       Flash the <strong>VeloSpark Bridge</strong> firmware onto an
       <strong>M5StickS3</strong>, <strong>AtomS3 Lite</strong>, or generic <strong>ESP32-S3</strong> directly
-      from your browser—no Arduino IDE or command-line tools required.
+      from your browser, with no Arduino IDE or command-line tools required.
     </p>
 
     <ol>
       <li>Open this page in <strong>Google Chrome</strong> or <strong>Microsoft Edge</strong> on Windows 11, macOS, or Linux.</li>
       <li>Plug one <strong>M5StickS3 / AtomS3 Lite / ESP32-S3</strong> into your computer with a USB-C data cable.</li>
-      <li>Click <strong>Connect</strong> on the bridge profile you want to flash, select the USB serial device, and click <strong>Install</strong>. <em>(If using both profiles, flash each onto its own ESP32-S3 one at a time.)</em></li>
+      <li>Click <strong>Connect</strong> on the bridge profile you want to flash, select the USB serial device, and click <strong>Install</strong>. <em>(Run either profile on its own, or flash each onto its own ESP32-S3 one at a time to run both together.)</em></li>
     </ol>
 
     <div class="targets">
       <section class="target-card">
-        <h2>1. CPS Bridge (<code>VeloSparkP</code>) — Primary</h2>
+        <h2>CPS Bridge (<code>VeloSparkP</code>)</h2>
         <p>
           Broadcasts Cycling Power (<code>0x1818</code>: Power + Cadence) over a static Public MAC.
-          Flash this first onto your primary ESP32-S3.
+          Use this alone for Power &amp; Cadence, or alongside <code>VeloSparkS</code>.
         </p>
         <esp-web-install-button manifest="./manifest-cps.json"></esp-web-install-button>
       </section>
 
       <section class="target-card">
-        <h2>2. CSC Bridge (<code>VeloSparkS</code>) — Optional Second ESP32-S3</h2>
+        <h2>CSC Bridge (<code>VeloSparkS</code>)</h2>
         <p>
           Broadcasts Cycling Speed &amp; Cadence (<code>0x1816</code>: virtual wheel Speed + Distance + Cadence)
-          over a static Public MAC for watches like Garmin® Epix™ Pro Gen 2 that only read Speed/Distance from a CSC sensor.
-          Flash onto a separate ESP32-S3.
+          over a static Public MAC (set Wheel Size to <code>2096 mm</code> on Garmin® watches).
+          Use this alone for Speed &amp; Cadence, or alongside <code>VeloSparkP</code> on a second ESP32-S3.
         </p>
         <esp-web-install-button manifest="./manifest-csc.json"></esp-web-install-button>
       </section>

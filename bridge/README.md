@@ -1,12 +1,12 @@
 # VeloSpark Bridge
 
-**VeloSpark Bridge** is the ESP32-S3 BLE bridge firmware for **[VeloSpark](../README.md)**. Powered by any 5V USB source near the bike, it automatically connects to **`VeloSpark`** on the Peloton® Bike console over rotating RPA BLE, adds the companion GATT services watches expect, and re-advertises on a **static Public MAC address** with **2 simultaneous client slots**—no screen, companion app, or manual setup needed.
+**VeloSpark Bridge** is the ESP32-S3 BLE bridge firmware for **[VeloSpark](../README.md)**. Powered by any 5V USB source near the bike, it automatically connects to **`VeloSpark`** on the Peloton® Bike console over rotating RPA BLE, adds the companion GATT services watches expect, and re-advertises on a **static Public MAC address** with **2 simultaneous client slots**. No screen, companion app, or manual setup is needed.
 
-Each ESP32-S3 compiles to one of two profiles:
-* **CPS (`VeloSparkP`, default `-Mode cps`)**: Cycling Power Service (`0x1818`, Power + Cadence + virtual wheel speed/distance).
-* **CSC (`VeloSparkS`, `-Mode csc`)**: Cycling Speed & Cadence Service (`0x1816`, virtual wheel speed/distance + Cadence).
+Each ESP32-S3 compiles to one of two independent profiles (run either one on its own, or both together on separate boards):
+* **CPS (`VeloSparkP`, `-Mode cps`, default)**: Cycling Power Service (`0x1818`, Power + Cadence).
+* **CSC (`VeloSparkS`, `-Mode csc`)**: Cycling Speed & Cadence Service (`0x1816`, virtual wheel Speed + Distance + Cadence).
 
-`bridge/` is generic **ESP32-S3** firmware built with **Arduino-ESP32 3.x** (`esp32:esp32:esp32s3`) and **NimBLE-Arduino 2.x**, with no board-specific dependencies—it runs the same on an M5Stack® M5StickS3, M5Stack® AtomS3 Lite, or a generic ESP32-S3 board.
+`bridge/` is generic **ESP32-S3** firmware built with **Arduino-ESP32 3.x** (`esp32:esp32:esp32s3`) and **NimBLE-Arduino 2.x**, with no board-specific dependencies. It runs the same on an M5Stack® M5StickS3, M5Stack® AtomS3 Lite, or a generic ESP32-S3 board.
 
 ---
 
@@ -47,10 +47,10 @@ flowchart LR
 | **Self-Healing Link Recovery** | Automatically re-scans with exponential backoff (`1 s`–`15 s`), resets stale `0x2A63` feeds (`10 s`), recreates the BLE client every 5 consecutive failures, self-recovers wedged BLE scan/advertising states when idle, and guards dual-core idle + main loop tasks with `esp_task_wdt` (`45 s`). |
 
 ### Core Design Principles
-* **Turn On & Ride (Zero Configuration)**: No Wi-Fi credentials, config files, IP addresses, or pairing buttons—plug into 5V USB power and ride.
+* **Turn On & Ride (Zero Configuration)**: No Wi-Fi credentials, config files, IP addresses, or pairing buttons; just plug into 5V USB power and ride.
 * **Dual-Client Simultaneous Broadcast**: Keeps 2 BLE peripheral slots open so your watch records native Firstbeat/training metrics while a third-party app receives live telemetry at the same time.
 * **Built-In Resilience**: Starts immediately on USB power, isolates all NimBLE GAP/GATT lifecycle and serial logging to the main loop (keeping `nimble_host` callbacks heap-free and non-blocking), and recovers automatically from upstream (`VeloSpark`) or downstream (watch/app) disconnects and `millis()` 49.7-day rollovers.
-* **Minimal Serial Logging (No Loop Spam)**: Logs only boot, upstream (`VeloSpark`) / downstream (watch/app) connection transitions, and errors (`INFO` / `WARN` / `ERROR`) over non-blocking USB CDC (`1 ms` TX timeout across both HWCDC and TinyUSB CDC modes so unconnected 5V wall chargers never stall)—with zero per-second `0x2A63` / `0x2A5B` packet dumps or flash/NVS log writes in the forwarding loop.
+* **Minimal Serial Logging (No Loop Spam)**: Logs only boot, upstream (`VeloSpark`) / downstream (watch/app) connection transitions, and errors (`INFO` / `WARN` / `ERROR`) over non-blocking USB CDC (`1 ms` TX timeout across both HWCDC and TinyUSB CDC modes so unconnected 5V wall chargers never stall), with zero per-second `0x2A63` / `0x2A5B` packet dumps or flash/NVS log writes in the forwarding loop.
 
 ### Intentional Design Decisions
 * **Synchronous Upstream Connect & Discovery (`connectAndSubscribe`)**: Uses blocking `connect()` (`3 s` timeout) and synchronous GATT discovery with inter-step `esp_task_wdt_reset()` and `ensureAdvertising()` calls on `loopTask` instead of `asyncConnect = true`, avoiding NimBLE-Arduino 2.x async and multi-task callback races (`45 s` WDT > `30 s` ATT timeout). Upstream link parameters (`30–60 ms` interval, slave latency `0`, `6000 ms` supervision timeout) keep every connection event active and prevent Android 11 / dual-role `0x208` (`520`) supervision timeouts. *(A non-blocking state machine or mutex-guarded task would only be needed if sub-second downstream advertising recovery during an upstream stall were required.)*
@@ -110,7 +110,7 @@ bridge/
 
 ### Step 1: Flash the Firmware
 
-#### Option A: Pre-Built Firmware (Recommended — No Build Tools)
+#### Option A: Pre-Built Firmware (Recommended, No Build Tools)
 1. **Browser Web Flasher (ESP Web Tools)**:
    * Open the **[VeloSpark Bridge Web Flasher](https://happyshoemedia.github.io/velospark/)** in **Google Chrome** or **Microsoft Edge** on Windows 11, macOS, or Linux.
    * Plug your **M5StickS3 / AtomS3 Lite / ESP32-S3** into your computer with a USB-C data cable, click **Connect**, select the serial device when prompted, and then click **Install**.
@@ -143,7 +143,7 @@ bridge/
 
 ##### 2. Compile, Flash & Verify on USB-C
 1. **Plug in & identify the serial port**:
-   * Connect the M5StickS3 via USB-C *(factory units boot to `UIFlow v2.4.8 MODE CLOUD`—ignore this screen; flashing replaces it)*.
+   * Connect the M5StickS3 via USB-C *(factory units boot to `UIFlow v2.4.8 MODE CLOUD`; ignore this screen, as flashing replaces it)*.
    * On **Windows PowerShell**, if `arduino-cli.exe board list` shows multiple `Unknown` COM ports, look for Espressif's **`VID_303A`** in `InstanceId` (e.g., `COM4` on UIFlow, or `COM5` in Download Mode / running firmware):
      ```powershell
      Get-PnpDevice -Class Ports -Status OK | Select-Object FriendlyName, InstanceId
@@ -152,7 +152,7 @@ bridge/
 2. **Compile, patch `NimBLE-Arduino`, and flash (One-Time)** from the `bridge/` folder:
    > [!IMPORTANT]
    > **Required ESP32-S3 `NimBLE-Arduino` `2.5.2` Fix (Automated by `build.ps1` / `build.sh`)**  
-   > ESP32-S3's BLE controller supports 6 activities (`CONFIG_BT_CTRL_BLE_MAX_ACT = 6`, handles `0`–`5`), while `sdkconfig.h` defaults `CONFIG_BT_NIMBLE_MAX_CONNECTIONS` to `3`. `NimBLE-Arduino` `2.5.2` (`ble_gap.c`) allocates `slave_conn[BLE_MAX_CONNECTIONS + 1]` (4 slots: `0`–`3`) without bounds-checking—so when a client reconnects on handle `4`, `slave_conn[4] = 1` corrupts `ble_gap_update_entries` and causes a `Core 0 LoadProhibited (0x00000015)` panic. *(If unpatched, `bridge.ino` fails compilation with a `#error` guard.)*  
+   > ESP32-S3's BLE controller supports 6 activities (`CONFIG_BT_CTRL_BLE_MAX_ACT = 6`, handles `0`–`5`), while `sdkconfig.h` defaults `CONFIG_BT_NIMBLE_MAX_CONNECTIONS` to `3`. `NimBLE-Arduino` `2.5.2` (`ble_gap.c`) allocates `slave_conn[BLE_MAX_CONNECTIONS + 1]` (4 slots: `0`–`3`) without bounds-checking, so when a client reconnects on handle `4`, `slave_conn[4] = 1` corrupts `ble_gap_update_entries` and causes a `Core 0 LoadProhibited (0x00000015)` panic. *(If unpatched, `bridge.ino` fails compilation with a `#error` guard.)*  
    > `build.ps1` and `build.sh` automatically run an initial compile to fetch `NimBLE-Arduino` `2.5.2`, raise `CONFIG_BT_NIMBLE_MAX_CONNECTIONS` to `8` in `nimconfig.h` (9 slots: `0`–`8`), re-compile, and upload:
    * **Windows (PowerShell)**:
      ```powershell
@@ -176,22 +176,22 @@ bridge/
    * Confirm the boot logs show `[INFO] Downstream GATT server started: name=VeloSparkP ...` (or `name=VeloSparkS ...` for CSC) and `[INFO] Subscribed to VeloSpark 0x2A63 notifications` when the console is awake.
 
 ### Step 2: Power On Near the Bike
-Plug the ESP32-S3(s) into any standard **5V USB power source** near the bike. With no configuration required, each bridge automatically scans for `VeloSpark` (`0x1818`), subscribes to live telemetry, and begins advertising `VeloSparkP` (`0x1818`) or `VeloSparkS` (`0x1816`) on a static Public MAC. *(The bridge runs completely headless with no LED or screen indicators yet—see the planned hardware indicators in **[README.md](../README.md#roadmap)**, and use `VeloSpark Probe` in Step 3 or a `115200` baud USB Serial monitor to inspect live status.)*
+Plug the ESP32-S3(s) into any standard **5V USB power source** near the bike. With no configuration required, each bridge automatically scans for `VeloSpark` (`0x1818`), subscribes to live telemetry, and begins advertising `VeloSparkP` (`0x1818`) or `VeloSparkS` (`0x1816`) on a static Public MAC. *(The bridge runs completely headless with no LED or screen indicators yet; see the planned hardware indicators in **[README.md](../README.md#roadmap)**, and use `VeloSpark Probe` in Step 3 or a `115200` baud USB Serial monitor to inspect live status.)*
 
 ### Step 3: Verify with `VeloSpark Probe` (Optional)
 With both the console (`VeloSpark`) and `VeloSpark Bridge`(s) powered on, run **[VeloSpark Probe](../probe/velospark_probe.py)** from your computer with zero arguments (see [probe/README.md](../probe/README.md) for `uv` setup):
 ```bash
-# Windows 11 (PowerShell), macOS, or Linux — from the repository root:
+# Windows 11 (PowerShell), macOS, or Linux (from the repository root):
 uv run --project probe python probe/velospark_probe.py
 ```
 *(Or, if you downloaded `velospark_probe.py` standalone from **[GitHub Releases](https://github.com/happyshoemedia/velospark/releases)**, run `uv run --isolated --no-project --with "bleak>=0.22.0,<4.0.0" velospark_probe.py`.)*
 `Probe` connects using **1 of each Bridge's 2 client slots** (leaving the `VeloSpark` → `Bridge` link undisturbed), verifies the static Public MAC, GATT services, and 5 live packets, and **disconnects automatically**. *(To target a specific node directly, pass `-t cps`, `-t csc`, or `-t console`.)*
 
 ### Step 4: Pair Your Watch & Cycling Apps
-1. **On your Garmin® watch**:
-   * Open **Settings** → **Sensors & Accessories** → **Add New** → **Power** (or **Search All**) and select **`VeloSparkP`** for Power & Cadence.
-   * If using the optional second CSC bridge, also add **Speed / Cadence** → **`VeloSparkS`** and set its **Wheel Size** on the watch to **`2096 mm`** (700×23C) so Speed and Distance match VeloSpark's virtual wheel math. When both are paired, the watch reads Power from `VeloSparkP` and Speed/Distance/Cadence from `VeloSparkS`.
-2. **On a secondary app (Optional — e.g., Zwift®)**:
+1. **On your Garmin® watch** *(pair whichever bridge(s) you flashed)*:
+   * **If using CPS (`VeloSparkP`)**: Open **Settings** → **Sensors & Accessories** → **Add New** → **Power** (or **Search All**) and select **`VeloSparkP`** for Power & Cadence.
+   * **If using CSC (`VeloSparkS`)**: Open **Settings** → **Sensors & Accessories** → **Add New** → **Speed / Cadence** (or **Search All**), select **`VeloSparkS`**, and set its **Wheel Size** on the watch to **`2096 mm`** (700×23C) so Speed and Distance match VeloSpark's virtual wheel math. *(When both are paired, the watch reads Power from `VeloSparkP` and Speed/Distance/Cadence from `VeloSparkS`.)*
+2. **On a secondary app (Optional, e.g. Zwift®)**:
    * Search for Power / Cadence over Bluetooth and select **`VeloSparkP`** *(rather than `VeloSpark` so the bridges keep the console's 2 slots)*. Both your watch and the app receive live metrics simultaneously.
 3. **Quick pre-ride sanity check**: Because `VeloSparkP` and `VeloSparkS` advertise even while waiting for `VeloSpark`, pedal briefly to confirm non-zero Watts/RPM on your watch before starting a workout.
 
@@ -214,7 +214,7 @@ Plug the ESP32-S3 back into your computer via USB-C and re-flash using the **[Ve
 ### Frequently Asked Questions
 
 * **Can I run multiple VeloSpark bikes in the same room?**  
-  Not currently—`VeloSpark Bridge` auto-connects to the first `VeloSpark` (`0x1818`) advertisement it sees, so VeloSpark assumes a single bike within BLE range.
+  Not currently. `VeloSpark Bridge` auto-connects to the first `VeloSpark` (`0x1818`) advertisement it sees, so VeloSpark assumes a single bike within BLE range.
 * **Why doesn't `VeloSpark` appear in a BLE scan while both bridges are plugged in?**  
   `VeloSpark` on the tablet accepts **2 active client connections**, which `VeloSparkP` and `VeloSparkS` claim automatically whenever powered on. This is normal and expected. Temporarily unplug one bridge from USB power if you need to scan or test `VeloSpark` directly (`-t console`).
 * **Why can't a third Bluetooth device connect to `VeloSparkP` or `VeloSparkS`?**  

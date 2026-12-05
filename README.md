@@ -1,6 +1,6 @@
 # VeloSpark
 
-**VeloSpark** is a weekend open-source project we built to stream live indoor cycling metrics (Power, Cadence, Speed, and Distance) from a compatible Peloton® Bike console to Garmin® sports watches and cycling apps over standard Bluetooth Low Energy (Cycling Power `0x1818` and optional Cycling Speed & Cadence `0x1816`)—with no companion app, cloud subscription, or daily IP setup.
+**VeloSpark** is a weekend open-source project we built to stream live indoor cycling metrics (Power, Cadence, Speed, and Distance) from a compatible Peloton® Bike console to Garmin® sports watches and cycling apps over standard Bluetooth Low Energy (Cycling Power `0x1818` and/or Cycling Speed & Cadence `0x1816`), with no companion app, cloud subscription, or daily IP setup.
 
 Because Android 11 prevents sideloaded apps from advertising a static Public MAC (which Garmin® watches require), VeloSpark pairs a background service on the bike with an inexpensive, USB-powered **ESP32-S3** bridge device (an off-the-shelf board, no soldering required). Once set up, both run headless in the background and recover on their own across reboots, sleep cycles, and BLE disconnects.
 
@@ -8,8 +8,11 @@ Because Android 11 prevents sideloaded apps from advertising a static Public MAC
 
 ## What You Need
 
-* **Your Peloton® Bike connected to Wi-Fi** *(**Peloton Bike `PLTN-RB1VO` Gen 2 console / `IV1Interface`** is the hardware-verified baseline; experimental **Peloton Bike+ `PLTN-TTR01` / `titan` / `IBikeInterface`** support is implemented from community findings and **untested on Bike+ hardware**—see [Tested Hardware & Software Baseline](#tested-baseline))*.
-* **One or two inexpensive ESP32-S3 boards** (such as an M5Stack® M5StickS3 or M5Stack® AtomS3 Lite; no soldering required)—one for Power + Cadence (`VeloSparkP`), and an optional second board if you also want native Speed + Distance (`VeloSparkS`) on watches like Garmin® Epix™ Pro Gen 2—plus a **USB-C data cable** for one-time flashing and **5V USB power** near the bike.
+* **Your Peloton® Bike connected to Wi-Fi** *(**Peloton Bike `PLTN-RB1VO` Gen 2 console / `IV1Interface`** is the hardware-verified baseline; experimental **Peloton Bike+ `PLTN-TTR01` / `titan` / `IBikeInterface`** support is implemented from community findings and **untested on Bike+ hardware**; see [Tested Hardware & Software Baseline](#tested-baseline))*.
+* **One or two inexpensive ESP32-S3 boards** (typically ~$5–$15 each off-the-shelf, a fraction of the $100+ cost of dedicated commercial adapters, such as an M5Stack® M5StickS3 or M5Stack® AtomS3 Lite; no soldering required), a **USB-C data cable** for one-time flashing, and **5V USB power** near the bike:
+  * **1 board**: Flash **CPS (`VeloSparkP`)** for Power + Cadence, or **CSC (`VeloSparkS`)** for Speed + Distance + Cadence.
+  * **2 boards**: Flash one of each to get all four metrics on your watch.
+  * *(Skip the ESP32-S3 boards if your watch or app already connects to rotating-RPA BLE Cycling Power directly, such as Zwift® on a phone or computer, and you don't need a static Public MAC or CSC.)*
 * **A Windows 11, macOS, or Linux computer** for a one-time ~10-minute setup (no daily computer connection needed afterward).
 * **A Garmin® watch** (or other standard BLE Cycling Power watch, bike computer, or app).
 
@@ -82,7 +85,7 @@ Once installed, jump straight to **[Step 3: Flash & Power On `VeloSpark Bridge`]
    ```
 
 2. **Enable Bluetooth & Wireless Debugging on the Bike Console (One-Time)**:
-   Perform these steps directly on the bike touchscreen—no USB cables required:
+   Perform these steps directly on the bike touchscreen (no USB cables required):
    * **Enable Bluetooth**: Tap the top-right settings icon → **Device Settings** → **Connected devices** → **Bluetooth** → toggle **ON**.
    * **Unlock Developer Options**: Go to **Device Settings** → **About Tablet** → scroll to **Build Number** and tap it **7 times** rapidly until *"You are now a developer!"* appears.
    * **Turn On Wireless Debugging**: Go back → **System** → **Developer Options** → scroll down and toggle **Wireless Debugging** **ON** (tap **Allow** when prompted). Leave *USB Debugging* OFF.
@@ -106,7 +109,7 @@ Once installed, jump straight to **[Step 3: Flash & Power On `VeloSpark Bridge`]
      *(You should see `model:PLTN_RB1VO` attached).*
 
 4. **Install, Start & Verify `VeloSpark Service` (`VeloSpark`)**:
-   * **Install the APK** (run from the folder where you saved it—e.g., `cd ~/Downloads`—and replace `<tag>` with the release tag (e.g., `v0.1.0`), or use `service/app/build/outputs/apk/debug/app-debug.apk` if you built from source; `-g` grants permissions automatically):
+   * **Install the APK** (run from the folder where you saved it, e.g. `cd ~/Downloads`, and replace `<tag>` with the release tag like `v0.1.0`, or use `service/app/build/outputs/apk/debug/app-debug.apk` if you built from source; `-g` grants permissions automatically):
      ```bash
      adb install -r -g velospark-service-<tag>.apk
      ```
@@ -129,19 +132,19 @@ Once installed, jump straight to **[Step 3: Flash & Power On `VeloSpark Bridge`]
    From now on, `VeloSpark Service` will run silently in the background and restart automatically whenever the console reboots or updates, while staying active across sleep cycles. *(Recommended: once verified, toggle **Wireless Debugging** back **OFF** in **Developer Options** to close the network `adb` port; you can re-enable it later if you ever need `adb` logs or updates.)*
 
 ### Step 3: Flash & Power On `VeloSpark Bridge` (`VeloSparkP` / `VeloSparkS`)
-1. **Flash from Your Browser (Recommended — No Tools Required)**:
+1. **Flash from Your Browser (Recommended, No Tools Required)**:
    * Open the **[VeloSpark Bridge Web Flasher](https://happyshoemedia.github.io/velospark/)** (GitHub Pages) in **Google Chrome** or **Microsoft Edge** on Windows 11, macOS, or Linux.
-   * Plug your **M5StickS3 / AtomS3 Lite / ESP32-S3** into your computer with a USB-C data cable, click **Connect** under **CPS Bridge (`VeloSparkP`)**, select the serial device when prompted, and click **Install**. *(If using a second ESP32-S3 for Speed & Distance, unplug the first board, plug in the second, and flash **CSC Bridge (`VeloSparkS`)**.)*
+   * Plug your **M5StickS3 / AtomS3 Lite / ESP32-S3** into your computer with a USB-C data cable, click **Connect** under **CPS Bridge (`VeloSparkP`)** and/or **CSC Bridge (`VeloSparkS`)**, select the serial device when prompted, and click **Install**. *(You can run either profile by itself or both together; if using both, flash each onto its own ESP32-S3 one at a time.)*
    * *(Alternatively, download `velospark-bridge-cps-<tag>-esp32s3-merged.bin` or `velospark-bridge-csc-<tag>-esp32s3-merged.bin` from **[GitHub Releases](https://github.com/happyshoemedia/velospark/releases)** and flash with `esptool --chip esp32s3 write_flash 0x0 velospark-bridge-cps-<tag>-esp32s3-merged.bin`, or see [bridge/README.md](bridge/README.md) to build from source in `cps` (`VeloSparkP`) or `csc` (`VeloSparkS`) mode.)*
    * **M5StickS3 Post-Flash Reboot**: After flashing an **M5StickS3**, **double-click** the side power button to power off (unplugging USB-C alone will not reset it due to its internal battery), wait 2 seconds, then **single-click** to power on and boot the firmware. *(Generic ESP32-S3 boards reset automatically or via `RST`/`EN`.)*
-2. **Power On Near the Bike**: Plug the flashed ESP32-S3(s) into any standard 5V USB power source near the bike. *(The bridge runs completely headless with no LED or screen indicators yet—use [VeloSpark Probe](#optional-diagnostics-velospark-probe), or a `115200` baud USB Serial monitor, if you ever want to inspect live status.)*
+2. **Power On Near the Bike**: Plug the flashed ESP32-S3(s) into any standard 5V USB power source near the bike. *(The bridge runs completely headless with no LED or screen indicators yet; use [VeloSpark Probe](#optional-diagnostics-velospark-probe), or a `115200` baud USB Serial monitor, if you ever want to inspect live status.)*
 3. **No configuration needed**: Each bridge automatically scans for `VeloSpark` (`0x1818`), subscribes to live telemetry, and begins advertising `VeloSparkP` (`0x1818` CPS) or `VeloSparkS` (`0x1816` CSC) on a static Public MAC with 2 open client slots.
 
 ### Step 4: Pair Your Watch & Cycling Apps
-1. **On your Garmin® watch**:
-   * Open **Settings** → **Sensors & Accessories** → **Add New** → **Power** (or **Search All**) and select **`VeloSparkP`** for Power & Cadence.
-   * If you also flashed a second ESP32-S3 with `csc`, add **Speed / Cadence** → **`VeloSparkS`** and set its **Wheel Size** on the watch to **`2096 mm`** (700×23C) so Speed and Distance match VeloSpark's virtual wheel math. When both are paired, the watch reads Power from `VeloSparkP` and Speed/Distance/Cadence from `VeloSparkS`.
-2. **On a secondary app (Optional — e.g., Zwift®)**:
+1. **On your Garmin® watch** *(pair whichever bridge(s) you flashed)*:
+   * **If using CPS (`VeloSparkP`)**: Open **Settings** → **Sensors & Accessories** → **Add New** → **Power** (or **Search All**) and select **`VeloSparkP`** for Power & Cadence.
+   * **If using CSC (`VeloSparkS`)**: Open **Settings** → **Sensors & Accessories** → **Add New** → **Speed / Cadence** (or **Search All**), select **`VeloSparkS`**, and set its **Wheel Size** on the watch to **`2096 mm`** (700×23C) so Speed and Distance match VeloSpark's virtual wheel math. *(When both are paired, the watch reads Power from `VeloSparkP` and Speed/Distance/Cadence from `VeloSparkS`.)*
+2. **On a secondary app (Optional, e.g. Zwift®)**:
    * Open the pairing screen, search for Power / Cadence over Bluetooth, and select **`VeloSparkP`** *(rather than `VeloSpark` so the bridges keep the console's 2 slots)*. Both your watch and the app receive live metrics simultaneously.
 3. **Quick pre-ride sanity check**: Because `VeloSparkP` and `VeloSparkS` advertise even while waiting for the console's `VeloSpark` feed, pedal briefly to confirm non-zero Watts/RPM on your watch before starting a workout.
 
@@ -152,12 +155,12 @@ Once installed, jump straight to **[Step 3: Flash & Power On `VeloSpark Bridge`]
 ### Optional Diagnostics (`VeloSpark Probe`)
 If anything isn't connecting, download **`velospark_probe.py`** from **[GitHub Releases](https://github.com/happyshoemedia/velospark/releases)** (or use `probe/velospark_probe.py` from a repo checkout) and run it from that folder (e.g., `cd ~/Downloads`) with **zero arguments** by default (or pass `-d <seconds>` / `--duration <seconds>` for longer diagnostic windows when your computer is in another room) using [`uv`](https://docs.astral.sh/uv/) (install with `winget install astral-sh.uv` on Windows 11, `brew install uv` on macOS, or `curl -LsSf https://astral.sh/uv/install.sh | sh` on Linux; see [probe/README.md](probe/README.md)):
 ```bash
-# Windows 11 (PowerShell), macOS, or Linux — zero-install via uv:
+# Windows 11 (PowerShell), macOS, or Linux (zero-install via uv):
 uv run --isolated --no-project --with "bleak>=0.22.0,<4.0.0" velospark_probe.py
 ```
 *(From a full repo checkout, you can also run `uv run --project probe python probe/velospark_probe.py` from the repo root, or `uv run python velospark_probe.py` inside `probe/`.)*
 
-`VeloSpark Probe` handles discovery and slot safety automatically—no flags or configuration needed:
+`VeloSpark Probe` handles discovery and slot safety automatically, with no flags or configuration needed:
 
 * **Bridges Powered On (End-to-End Check)**: Connects to `VeloSparkP` (`0x1818`) and/or `VeloSparkS` (`0x1816`) using 1 of each bridge's 2 slots (leaving the `VeloSpark` → `Bridge` links undisturbed), validates the static Public MACs, GATT services, and 5 live packets, then **disconnects automatically**. *(Pass `-t cps`, `-t csc`, or `-t console` to target a single node directly.)*
 * **Direct Console Check**: Run `velospark_probe.py -t console` (unplugging one bridge if both console slots are already occupied). `Probe` validates `0x1818` + 5 live packets over RPA and **disconnects immediately**.
@@ -177,7 +180,7 @@ flowchart TD
 
 ### Useful ADB Commands (`VeloSpark Service`)
 
-*(Note: Android 11 Wireless Debugging assigns a new connection port after a reboot or toggle. If `adb` reports no device found, check the current **IP & Port** under **Developer Options → Wireless Debugging** and run `adb connect <console-ip>:<connect-port>`—you do not need to re-pair.)*
+*(Note: Android 11 Wireless Debugging assigns a new connection port after a reboot or toggle. If `adb` reports no device found, check the current **IP & Port** under **Developer Options → Wireless Debugging** and run `adb connect <console-ip>:<connect-port>`. You do not need to re-pair.)*
 
 | Action | Copy-Paste Command |
 | :--- | :--- |
@@ -202,7 +205,7 @@ flowchart TD
 ### Frequently Asked Questions
 
 * **Can I run multiple VeloSpark bikes in the same room?**  
-  Not currently—`VeloSpark Bridge` auto-connects to the first `VeloSpark` (`0x1818`) advertisement it sees, so VeloSpark assumes a single bike within BLE range.
+  Not currently. `VeloSpark Bridge` auto-connects to the first `VeloSpark` (`0x1818`) advertisement it sees, so VeloSpark assumes a single bike within BLE range.
 * **My sports watch cannot find `VeloSparkP` or `VeloSparkS` when scanning.**
   1. Ensure your **VeloSpark Bridge** ESP32-S3(s) are powered on. Watches ignore the console's direct `VeloSpark` RPA broadcast and only connect through the bridges' static Public MAC signals (`VeloSparkP` / `VeloSparkS`).
   2. Check that two other Bluetooth devices (such as a phone scanner app + tablet) aren't already occupying both of a bridge's 2 client connection slots.
@@ -214,7 +217,7 @@ flowchart TD
 * **Does `VeloSpark Service` survive a tablet reboot or sleep cycle?**  
   Yes. It registers `BOOT_COMPLETED`, `QUICKBOOT_POWERON`, and `MY_PACKAGE_REPLACED` receivers, holds a `PARTIAL_WAKE_LOCK` (`START_STICKY`) while a BLE central (such as `VeloSpark Bridge`) is connected so telemetry stays ready across sleep cycles (while still allowing the console to sleep when the Bridge is unplugged), and automatically rebinds to sensor and Bluetooth services if either restarts.
 * **It worked previously, but stopped reporting Power and Cadence after a Peloton console update.**  
-  `VeloSpark Service` relies on the console's internal `AffernetService` IPC interface, which can change across OEM OS updates. Inspect `adb logcat -s VELOSPARK:W` (and run `ACTION_STATUS` + `adb logcat -d -s VELOSPARK:I`—if `Sensor IPC Bound: false` persists while pedaling alongside `VELOSPARK` binding error logs, rather than simple `0 W` idle readings, an OTA likely changed the IPC contract). Compare your console's OS/build version (**Settings → About Tablet**) against the [Tested Hardware & Software Baseline](#tested-baseline), and include both the build string and `logcat` excerpt if opening an issue or PR.
+  `VeloSpark Service` relies on the console's internal `AffernetService` IPC interface, which can change across OEM OS updates. Inspect `adb logcat -s VELOSPARK:W` (and run `ACTION_STATUS` + `adb logcat -d -s VELOSPARK:I`: if `Sensor IPC Bound: false` persists while pedaling alongside `VELOSPARK` binding error logs, rather than simple `0 W` idle readings, an OTA likely changed the IPC contract). Compare your console's OS/build version (**Settings → About Tablet**) against the [Tested Hardware & Software Baseline](#tested-baseline), and include both the build string and `logcat` excerpt if opening an issue or PR.
 
 ---
 
@@ -228,8 +231,8 @@ Streaming metrics directly from the bike's Android 11 tablet to a Garmin® sport
 | **2. Sports Watches Ignore RPA** | Garmin® watches and head units **silently filter out and ignore RPA advertisements** during sensor pairing, expecting physical power meters to use a static Public MAC plus full GATT profile services (`0x1818` Cycling Power + `0x180F` Battery + `0x180A` Device Info). | Even when the tablet broadcasts valid `0x1818` packets, the watch never displays the sensor because the advertisement comes from an RPA. |
 
 ### Our Solution
-Instead of fighting locked tablet OS permissions or modifying bike wiring, **VeloSpark** splits the job cleanly across dedicated single-purpose tools:
-1. **On the Bike Tablet (`VeloSpark Service`)**: Captures live bike sensor metrics and advertises **`VeloSpark`** over Android's native **RPA BLE** with **2 client slots**—which standard BLE microcontrollers and computers can discover and read without restriction.
+Instead of fighting locked tablet OS permissions, buying $100+ dedicated commercial adapters, or modifying bike wiring, **VeloSpark** splits the job cleanly across dedicated single-purpose tools using commodity ~$5–$15 ESP32-S3 boards (~$10–$30 total even if running both CPS and CSC):
+1. **On the Bike Tablet (`VeloSpark Service`)**: Captures live bike sensor metrics and advertises **`VeloSpark`** over Android's native **RPA BLE** with **2 client slots**, which standard BLE microcontrollers and computers can discover and read without restriction.
 2. **On ESP32-S3 Bridge(s) (`VeloSpark Bridge`)**: Automatically reads from **`VeloSpark`**, packages the data with every GATT service Garmin® requires (`0x180F`, `0x180A`), and advertises on **static Public MAC addresses** with **2 simultaneous client slots** each: **`VeloSparkP`** (`0x1818` CPS) and/or **`VeloSparkS`** (`0x1816` CSC).
 3. **On Your Computer (`VeloSpark Probe`)**: Scans **`VeloSparkP`**, **`VeloSparkS`**, and **`VeloSpark`** broadcasts to verify signal health, GATT compliance, and live telemetry packets.
 
@@ -302,7 +305,7 @@ We only have one Peloton Bike (`PLTN-RB1VO` Gen 2 console / `IV1Interface`) and 
 
 ### 14-Byte `0x2A63` Cycling Power Measurement Payload (Little-Endian)
 
-`VeloSpark` and `VeloSparkP` use standard GATT characteristics (`0x2A65` Power Feature = `0x0000000C` — Wheel + Crank Revolution Data Supported, `0x2A5D` Sensor Location = `0x05` Left Crank) and transmit a 14-byte `0x2A63` notification once per second (`1.0 Hz`, matching Peloton telemetry and standard 1-second Garmin FIT recording):
+`VeloSpark` and `VeloSparkP` use standard GATT characteristics (`0x2A65` Power Feature = `0x0000000C`, meaning Wheel + Crank Revolution Data Supported, and `0x2A5D` Sensor Location = `0x05`, Left Crank) and transmit a 14-byte `0x2A63` notification once per second (`1.0 Hz`, matching Peloton telemetry and standard 1-second Garmin FIT recording):
 
 | Bytes | Size | Field | Type | Resolution / Derivation |
 | :--- | :--- | :--- | :--- | :--- |
@@ -323,9 +326,9 @@ We only have one Peloton Bike (`PLTN-RB1VO` Gen 2 console / `IV1Interface`) and 
 ```text
 velospark/
 ├── .github/        # CI and release workflows
-├── service/        # VeloSpark Service (VeloSpark) — Headless Android 11 app (com.happyshoemedia.velospark)
-├── bridge/         # VeloSpark Bridge (VeloSparkP CPS / VeloSparkS CSC) — ESP32-S3 BLE bridge firmware
-├── probe/          # VeloSpark Probe — Python BLE scanner & packet diagnostic tool
+├── service/        # VeloSpark Service (VeloSpark): Headless Android 11 app (com.happyshoemedia.velospark)
+├── bridge/         # VeloSpark Bridge (VeloSparkP CPS / VeloSparkS CSC): ESP32-S3 BLE bridge firmware
+├── probe/          # VeloSpark Probe: Python BLE scanner & packet diagnostic tool
 ├── docs/           # ESP Web Tools browser flasher (docs/flasher/)
 ├── LICENSE         # GNU General Public License v3.0 (GPL-3.0)
 └── README.md       # Ecosystem overview & setup guide
@@ -339,10 +342,10 @@ See [service/README.md](service/README.md), [bridge/README.md](bridge/README.md)
 
 VeloSpark wouldn't exist without the groundwork shared by others in the indoor cycling maker community:
 
-* **[selalipop/grupetto](https://github.com/selalipop/grupetto)** — Documented Android Binder IPC binding (`IV1Interface`) to the console's internal `AffernetService` concurrently with native software without root or hardware modification.
-* **[doudar/grupetto](https://github.com/doudar/grupetto)** — Extended `grupetto` with BLE broadcasting and documented Bike+ (`IBikeInterface` / `titan`) `AffernetService` telemetry polling.
-* **[Imran S. Haque — PeloMon: Decoding Peloton](https://ihaque.org/posts/2020/10/15/pelomon-part-i-decoding-peloton/)** — Derived the two-piece polynomial power-to-speed regression (`P < 26W` and `P >= 26W`) used to compute virtual wheel speed from Watts.
-* **[avikohn/peleton-esp32s3-bridge](https://github.com/avikohn/peleton-esp32s3-bridge)** — Validated ESP32-S3 BLE bridge GATT requirements confirming sports watches expect companion Battery (`0x180F`) and Device Information (`0x180A`) services alongside Cycling Power (`0x1818`).
+* **[selalipop/grupetto](https://github.com/selalipop/grupetto)**: Documented Android Binder IPC binding (`IV1Interface`) to the console's internal `AffernetService` concurrently with native software without root or hardware modification.
+* **[doudar/grupetto](https://github.com/doudar/grupetto)**: Extended `grupetto` with BLE broadcasting and documented Bike+ (`IBikeInterface` / `titan`) `AffernetService` telemetry polling.
+* **[Imran S. Haque, PeloMon: Decoding Peloton](https://ihaque.org/posts/2020/10/15/pelomon-part-i-decoding-peloton/)**: Derived the two-piece polynomial power-to-speed regression (`P < 26W` and `P >= 26W`) used to compute virtual wheel speed from Watts.
+* **[avikohn/peleton-esp32s3-bridge](https://github.com/avikohn/peleton-esp32s3-bridge)**: Validated ESP32-S3 BLE bridge GATT requirements confirming sports watches expect companion Battery (`0x180F`) and Device Information (`0x180A`) services alongside Cycling Power (`0x1818`).
 
 ---
 
@@ -356,14 +359,14 @@ To keep things simple and board-agnostic, the bridge currently runs completely h
 <a id="support"></a>
 ## Support This Project
 
-VeloSpark is free and open-source under GPL-3.0—you don't need to buy anything here to use it (any compatible ESP32-S3 board will work). If you want to support **Happy Shoe Media LLC** and the project, these optional links help cover hardware and development time:
+VeloSpark is free and open-source under GPL-3.0; you don't need to buy anything here to use it (any compatible ESP32-S3 board will work). If you want to support **Happy Shoe Media LLC** and the project, these optional links help cover hardware and development time:
 
 ### Compatible ESP32-S3 Bridge Hardware *(Amazon Affiliate Links)*
-* **[M5Stack® M5StickS3 (Development Reference Board)](https://link.amazon/B01pDlq4G)** — *Tested & Verified.* Our original development board; personally tested and confirmed with the VeloSpark Bridge firmware (includes a built-in screen and battery that VeloSpark doesn't currently use).
-* **[M5Stack® AtomS3 Lite (Compact ESP32-S3 Board)](https://link.amazon/B08IKmnMy)** — *Tested & Verified.* A smaller, lighter, and less expensive ESP32-S3 option; personally tested and confirmed with the VeloSpark Bridge firmware.
+* **[M5Stack® M5StickS3 (Development Reference Board)](https://link.amazon/B01pDlq4G)**: *Tested & Verified.* Our original development board; personally tested and confirmed with the VeloSpark Bridge firmware (includes a built-in screen and battery that VeloSpark doesn't currently use).
+* **[M5Stack® AtomS3 Lite (Compact ESP32-S3 Board)](https://link.amazon/B08IKmnMy)**: *Tested & Verified.* A smaller, lighter, and less expensive ESP32-S3 option; personally tested and confirmed with the VeloSpark Bridge firmware.
 
 ### Garmin® Connect IQ™ Watch Face *(Paid)*
-* **[Happy Shoe Media LLC Watch Face on Garmin Connect IQ](https://apps.garmin.com/apps/7b1bacf0-924e-4f37-a548-16465c7604f0)** — A **paid** Garmin Connect IQ watch face developed by **Happy Shoe Media LLC** (unrelated to VeloSpark's cycling power bridge functionality, offered purely as an optional way to support our work).
+* **[Happy Shoe Media LLC Watch Face on Garmin Connect IQ](https://apps.garmin.com/apps/7b1bacf0-924e-4f37-a548-16465c7604f0)**: A **paid** Garmin Connect IQ watch face developed by **Happy Shoe Media LLC** (unrelated to VeloSpark's cycling power bridge functionality, offered purely as an optional way to support our work).
 
 **Disclosure**: All links in this section support **Happy Shoe Media LLC** and the VeloSpark project. As an Amazon Associate, Happy Shoe Media LLC earns from qualifying purchases made through the Amazon links above at no additional cost to you. The Connect IQ watch face is a paid product created and sold by Happy Shoe Media LLC.
 

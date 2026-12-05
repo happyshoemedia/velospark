@@ -1,12 +1,12 @@
 # VeloSpark Probe
 
-**VeloSpark Probe** is the Python BLE diagnostic script for **[VeloSpark](../README.md)**. Running on your computer with zero arguments by default (plus optional `-t`/`--target` and `-d`/`--duration` flags for targeting specific nodes or longer diagnostic windows), it finds **`VeloSparkP`** (CPS Bridge), **`VeloSparkS`** (CSC Bridge), and/or **`VeloSpark`** (Bike Console Service), checks BLE address types, GATT services, and live **`0x2A63`** / **`0x2A5B`** packets, and disconnects cleanly—no config files or required flags needed.
+**VeloSpark Probe** is the Python BLE diagnostic script for **[VeloSpark](../README.md)**. Running on your computer with zero arguments by default (plus optional `-t`/`--target` and `-d`/`--duration` flags for targeting specific nodes or longer diagnostic windows), it finds **`VeloSparkP`** (CPS Bridge), **`VeloSparkS`** (CSC Bridge), and/or **`VeloSpark`** (Bike Console Service), checks BLE address types, GATT services, and live **`0x2A63`** / **`0x2A5B`** packets, and disconnects cleanly with no config files or required flags needed.
 
 ---
 
 ## Role in the VeloSpark Ecosystem
 
-Because `VeloSpark Service` (`VeloSpark`) on the bike tablet supports **2 active BLE client connections**—which **`VeloSparkP`** (CPS) and **`VeloSparkS`** (CSC) claim automatically when powered on—naive BLE scanners can accidentally steal a console slot or leave orphaned connections behind. **VeloSpark Probe** solves this by coordinating discovery and slot safety automatically:
+Because `VeloSpark Service` (`VeloSpark`) on the bike tablet supports **2 active BLE client connections** (which **`VeloSparkP`** and **`VeloSparkS`** claim automatically when powered on), naive BLE scanners can accidentally steal a console slot or leave orphaned connections behind. **VeloSpark Probe** solves this by coordinating discovery and slot safety automatically:
 
 * **End-to-End Check (`VeloSparkP` & `VeloSparkS`)**: When `VeloSpark Bridge` nodes are powered on, `Probe` connects using **1 of each Bridge's 2 client slots**, leaving the upstream `VeloSpark` $\rightarrow$ `Bridge` links undisturbed.
 * **Console Isolation Check (`VeloSpark`)**: When no bridge is visible (or when `-t console` is passed with a free console slot), `Probe` detects `VeloSpark` directly over RPA, verifies `0x1818` and 5 live `0x2A63` packets, and disconnects immediately so the slot is open for a bridge.
@@ -38,13 +38,13 @@ flowchart TD
 | **Self-Healing Handshake Retry** | Automatically backs off (`2s`), re-scans (`5s`), and rotates past stale RPA addresses once if a transient BLE stall, RPA rotation, or simultaneous Bridge slot-claim interrupts the initial handshake. |
 | **GATT & Address Validation** | Verifies static Public MAC vs. Rotating RPA, checks notifiable `0x2A63` (`VeloSparkP`/`VeloSpark`) or `0x2A5B` + `0x2A5C` + `0x2A55` (`VeloSparkS`), reads `0x2A5D` (Sensor Location) and `0x2A65` (Power Feature) (uncached by default on WinRT), and checks companion watch services (`0x180F` / `0x2A19`, `0x180A` / `0x2A29`, `0x2A24`) on bridges. |
 | **Live Packet Verification** | Subscribes to `0x2A63` / `0x2A5B` via CCCD (`0x2902`), decodes **5 live notifications** with local `HH:MM:SS.mmm` timestamps and inter-packet delta intervals (`+X.XXXs`) into Power (W, CPS only), Cadence (RPM), Speed (mph / km/h), and Distance, checks ~`1.0 Hz` cadence (warning if out of range), and flags missing upstream feeds or mid-stream disconnects. |
-| **Guaranteed Auto-Disconnect** | Enforces strict connect (`15s`), read (`5s`), idle-packet (`8s`), overall-stream (`15s`), and disconnect (`30s`) timeouts inside `try/finally` so BLE client slots are always released—even on malformed packets or `Ctrl+C`. |
+| **Guaranteed Auto-Disconnect** | Enforces strict connect (`15s`), read (`5s`), idle-packet (`8s`), overall-stream (`15s`), and disconnect (`30s`) timeouts inside `try/finally` so BLE client slots are always released, even on malformed packets or `Ctrl+C`. |
 
 ### Core Design Principles
-* **Turn On & Verify (Zero Arguments by Default)**: No IP addresses, MAC addresses, or required CLI flags—just run the script to verify 5 packets. For extended live monitoring (e.g. walking to the bike and pedaling), pass an optional `-d <seconds>` / `--duration <seconds>` (`1..300`). Invalid flags or out-of-range durations fail fast with exit code `1`.
+* **Turn On & Verify (Zero Arguments by Default)**: No IP addresses, MAC addresses, or required CLI flags; just run the script to verify 5 packets. For extended live monitoring (e.g. walking to the bike and pedaling), pass an optional `-d <seconds>` / `--duration <seconds>` (`1..300`). Invalid flags or out-of-range durations fail fast with exit code `1`.
 * **Slot-Safe by Default**: Never permanently occupies a BLE slot; always calls `stop_notify()` (bounded to `2.0s`) for explicit BlueZ/WinRT CCCD cleanup before `disconnect()` after verifying 5 live packets (or completing `-d/--duration` / `Ctrl+C` / bounded timeouts).
 * **Actionable Diagnostics**: Clearly distinguishes between a missing `VeloSpark` console broadcast, a missing `VeloSparkP` / `VeloSparkS` bridge broadcast, and a bridge advertising without an active upstream `0x2A63` feed.
-* **On-Demand Live Inspection**: As the ecosystem's dedicated diagnostic tool, `Probe` intentionally streams line-buffered live decoded `0x2A63` telemetry and GATT validation results to `stdout` when run—replacing the need for continuous telemetry logging in `Service` and `Bridge`.
+* **On-Demand Live Inspection**: As the ecosystem's dedicated diagnostic tool, `Probe` intentionally streams line-buffered live decoded `0x2A63` telemetry and GATT validation results to `stdout` when run, replacing the need for continuous telemetry logging in `Service` and `Bridge`.
 
 ---
 
@@ -98,7 +98,7 @@ probe/
 ### Step 1: Prepare the Python Environment
 Install [`uv`](https://docs.astral.sh/uv/) if not already available (`winget install astral-sh.uv` on Windows 11, `brew install uv` on macOS, or `curl -LsSf https://astral.sh/uv/install.sh | sh` on Linux):
 
-* **Zero-Install Run (Recommended for Riders — Windows 11 / macOS / Linux)**:
+* **Zero-Install Run (Recommended for Riders: Windows 11 / macOS / Linux)**:
   Download **`velospark_probe.py`** from **[GitHub Releases](https://github.com/happyshoemedia/velospark/releases)** (or run from `probe/` in a repo checkout):
   ```bash
   uv run --isolated --no-project --with "bleak>=0.22.0,<4.0.0" velospark_probe.py
@@ -189,7 +189,7 @@ To verify `VeloSpark` on the bike console directly:
 ### Frequently Asked Questions
 
 * **Why doesn't `VeloSpark` appear when both `VeloSparkP` and `VeloSparkS` are plugged in?**  
-  `VeloSpark` accepts **2 active client connections**, which `VeloSparkP` and `VeloSparkS` claim automatically whenever powered on. This is normal and expected—unplug one bridge temporarily if you want `Probe` to test `VeloSpark` directly (`-t console`).
+  `VeloSpark` accepts **2 active client connections**, which `VeloSparkP` and `VeloSparkS` claim automatically whenever powered on. This is normal and expected; unplug one bridge temporarily if you want `Probe` to test `VeloSpark` directly (`-t console`).
 * **Will running `VeloSpark Probe` steal a connection slot from my Garmin® watch?**  
   No. `Probe` uses 1 of each Bridge's 2 client slots only for the few seconds needed to validate 5 packets, then disconnects automatically.
 
