@@ -1,5 +1,12 @@
 # VeloSpark
 
+> [!WARNING]
+> **Status Update (December 21, 2026): Broken by Peloton® `AffernetService` `3.6.2` Update**
+>
+> As of **December 21, 2026**, Peloton® pushed an update to `com.onepeloton.affernetservice` (`3.6.2`, `versionCode 3006002`) that introduces a `ClientAuthorizer` signing-certificate check on Binder IPC callers (`Rejected Affernet caller ... signing certificate is not trusted`).
+>
+> **Impact:** If your Peloton® console has received this update (`AffernetService` `3.6.2` or newer), **`VeloSpark Service` can no longer read telemetry from the bike and this project will not work.** There is currently no software fix or workaround in VeloSpark—the last verified working baseline was `AffernetService` `3.4.1`.
+
 **VeloSpark** is a weekend open-source project we built to stream live indoor cycling metrics (Power, Cadence, Speed, and Distance) from a compatible Peloton® Bike console to Garmin® sports watches and cycling apps over standard Bluetooth Low Energy (Cycling Power `0x1818` and/or Cycling Speed & Cadence `0x1816`), with no companion app, cloud subscription, or daily IP setup.
 
 Because Android 11 prevents sideloaded apps from advertising a static Public MAC (which Garmin® watches require), VeloSpark pairs a background service on the bike with an inexpensive, USB-powered **ESP32-S3** bridge device (an off-the-shelf board, no soldering required). Once set up, both run headless in the background and recover on their own across reboots, sleep cycles, and BLE disconnects.
