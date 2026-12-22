@@ -1,6 +1,6 @@
 [project]
 name = "velospark-probe"
-version = "0.3.0"
+version = "0.4.0"
 description = "VeloSpark BLE GATT probe for Cycling Power (0x1818) and Cycling Speed & Cadence (0x1816)"
 readme = "README.md"
 requires-python = ">=3.10"
