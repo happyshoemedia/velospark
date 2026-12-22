@@ -116,6 +116,79 @@ def _bluez_device(address: str, name: str | None, addr_type: str) -> BLEDevice:
     )
 
 
+def _make_companion_services() -> list[_FakeService]:
+    return [
+        _FakeService(probe.BATTERY_SVC, [_FakeChar(probe.BATTERY_LEVEL, 20, ["read"])]),
+        _FakeService(
+            probe.DEVICE_INFO_SVC,
+            [
+                _FakeChar(probe.MANUFACTURER_NAME, 30, ["read"]),
+                _FakeChar(probe.MODEL_NUMBER, 32, ["read"]),
+            ],
+        ),
+    ]
+
+
+def _make_cps_services(
+    meas_char: _FakeChar,
+    *,
+    include_companion: bool = True,
+) -> list[_FakeService]:
+    svcs = [
+        _FakeService(
+            probe.CPS_SVC,
+            [
+                meas_char,
+                _FakeChar(probe.SENSOR_LOC, 12, ["read"]),
+                _FakeChar(probe.CPS_FEAT, 14, ["read"]),
+            ],
+        ),
+    ]
+    if include_companion:
+        svcs.extend(_make_companion_services())
+    return svcs
+
+
+def _make_csc_services(
+    meas_char: _FakeChar,
+    sc_ctrl: _FakeChar,
+    *,
+    include_companion: bool = True,
+) -> list[_FakeService]:
+    svcs = [
+        _FakeService(
+            probe.CSC_SVC,
+            [
+                meas_char,
+                _FakeChar(probe.CSC_FEAT, 12, ["read"]),
+                _FakeChar(probe.SENSOR_LOC, 14, ["read"]),
+                sc_ctrl,
+            ],
+        ),
+    ]
+    if include_companion:
+        svcs.extend(_make_companion_services())
+    return svcs
+
+
+async def _default_gatt_read(
+    char: _FakeChar,
+    *,
+    model_name: bytes = b"VeloSpark Bridge CPS",
+) -> bytearray:
+    if char.uuid == probe.CSC_FEAT:
+        return bytearray(struct.pack("<H", 0x0003))
+    if char.uuid == probe.CPS_FEAT:
+        return bytearray(struct.pack("<I", 0x0000000C))
+    if char.uuid == probe.SENSOR_LOC:
+        return bytearray([0x05])
+    if char.uuid == probe.BATTERY_LEVEL:
+        return bytearray([100])
+    if char.uuid == probe.MANUFACTURER_NAME:
+        return bytearray(b"VeloSpark")
+    return bytearray(model_name)
+
+
 class TestDecodeCPSMeasurement(unittest.TestCase):
     """Tests for 0x2A63 Little-Endian binary packet decoding and bounds validation."""
 
@@ -292,7 +365,7 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
         )
         noise_dev = _bluez_device("11:22:33:44:55:66", "SmartTV", "public")
 
-        _FakeScanner.scripted_events = [
+        scripted_events = [
             (0.0, noise_dev, _make_adv("SmartTV", ["0000180f-0000-1000-8000-00805f9b34fb"])),
             (0.01, console_dev, _make_adv("VeloSpark", ["1818"])),
             (0.02, bridge_scan_only, _make_adv("VeloSparkP", [probe.CPS_SVC])),
@@ -301,6 +374,7 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
 
         sleep_mock = AsyncMock()
         with (
+            patch.object(_FakeScanner, "scripted_events", scripted_events),
             patch.object(probe, "BleakScanner", _FakeScanner),
             patch("velospark_probe.asyncio.sleep", sleep_mock),
             contextlib.redirect_stdout(io.StringIO()),
@@ -312,44 +386,16 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
         sleep_mock.assert_awaited_once_with(probe.BRIDGE_YIELD_SECONDS)
 
     async def test_validate_gatt_bridge_vs_console_and_edge_cases(self) -> None:
-        cps_chars_ok = [
-            _FakeChar(probe.CPS_MEAS, 10, ["read", "notify"]),
-            _FakeChar(probe.SENSOR_LOC, 12, ["read"]),
-            _FakeChar(probe.CPS_FEAT, 14, ["read"]),
-        ]
-        bridge_services = [
-            _FakeService(probe.CPS_SVC, cps_chars_ok),
-            _FakeService(probe.BATTERY_SVC, [_FakeChar(probe.BATTERY_LEVEL, 20, ["read"])]),
-            _FakeService(
-                probe.DEVICE_INFO_SVC,
-                [
-                    _FakeChar(probe.MANUFACTURER_NAME, 30, ["read"]),
-                    _FakeChar(probe.MODEL_NUMBER, 32, ["read"]),
-                ],
-            ),
-        ]
-
+        meas_char = _FakeChar(probe.CPS_MEAS, 10, ["read", "notify"])
         client = AsyncMock()
-        client.services = bridge_services
-
-        async def _read_ok(char: _FakeChar) -> bytearray:
-            if char.uuid == probe.SENSOR_LOC:
-                return bytearray([0x05])
-            if char.uuid == probe.BATTERY_LEVEL:
-                return bytearray([100])
-            if char.uuid == probe.MANUFACTURER_NAME:
-                return bytearray(b"VeloSpark")
-            if char.uuid == probe.MODEL_NUMBER:
-                return bytearray(b"VeloSpark Bridge CPS")
-            return bytearray(struct.pack("<I", 0x0000000C))
-
-        client.read_gatt_char.side_effect = _read_ok
+        client.services = _make_cps_services(meas_char)
+        client.read_gatt_char.side_effect = _default_gatt_read
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertTrue(await probe._validate_gatt(client, is_bridge=True))
 
         # Bridge with empty 0x180F / 0x180A (missing 0x2A19 / 0x2A29 / 0x2A24) must fail
         client.services = [
-            _FakeService(probe.CPS_SVC, cps_chars_ok),
+            *_make_cps_services(meas_char, include_companion=False),
             _FakeService(probe.BATTERY_SVC, []),
             _FakeService(probe.DEVICE_INFO_SVC, []),
         ]
@@ -357,7 +403,7 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(await probe._validate_gatt(client, is_bridge=True))
 
         # Bridge missing 0x180F/0x180A must fail
-        client.services = [_FakeService(probe.CPS_SVC, cps_chars_ok)]
+        client.services = _make_cps_services(meas_char, include_companion=False)
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertFalse(await probe._validate_gatt(client, is_bridge=True))
             # Console allows omitting 0x180F/0x180A
@@ -377,17 +423,11 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("0x-1", buf.getvalue())
 
         # Missing notify property on 0x2A63 must fail cleanly inside _validate_gatt
-        client.services = [
-            _FakeService(
-                probe.CPS_SVC,
-                [
-                    _FakeChar(probe.CPS_MEAS, 10, ["read"]),
-                    _FakeChar(probe.SENSOR_LOC, 12, ["read"]),
-                    _FakeChar(probe.CPS_FEAT, 14, ["read"]),
-                ],
-            )
-        ]
-        client.read_gatt_char.side_effect = _read_ok
+        client.services = _make_cps_services(
+            _FakeChar(probe.CPS_MEAS, 10, ["read"]),
+            include_companion=False,
+        )
+        client.read_gatt_char.side_effect = _default_gatt_read
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertFalse(await probe._validate_gatt(client, is_bridge=False))
 
@@ -400,76 +440,74 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
         client.services = [_FakeService(probe.CPS_SVC, [meas_char])]
 
         bg_tasks: list[asyncio.Task[None]] = []
+        try:
+            # 1. Malformed flood terminates cleanly at STREAM_DEADLINE_SECONDS
+            async def _start_malformed(
+                _char: _FakeChar, cb: Callable[[Any, bytearray], None]
+            ) -> None:
+                async def _spam() -> None:
+                    for _ in range(10):
+                        cb(meas_char, bytearray(b"\x01\x02"))
+                        await asyncio.sleep(0.02)
 
-        # 1. Malformed flood terminates cleanly at STREAM_DEADLINE_SECONDS
-        async def _start_malformed(_char: _FakeChar, cb: Callable[[Any, bytearray], None]) -> None:
-            async def _spam() -> None:
-                for _ in range(10):
-                    cb(meas_char, bytearray(b"\x01\x02"))
-                    await asyncio.sleep(0.02)
+                bg_tasks.append(asyncio.create_task(_spam()))
 
-            bg_tasks.append(asyncio.create_task(_spam()))
+            client.start_notify.side_effect = _start_malformed
+            with (
+                patch.object(probe, "STREAM_DEADLINE_SECONDS", 0.08),
+                patch.object(probe, "PACKET_TIMEOUT_SECONDS", 0.5),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                count, flags_ok, _ = await probe._verify_live_packets(client)
+            self.assertEqual(count, 0)
+            self.assertTrue(flags_ok)
+            client.stop_notify.assert_awaited_once()
 
-        client.start_notify.side_effect = _start_malformed
-        with (
-            patch.object(probe, "STREAM_DEADLINE_SECONDS", 0.08),
-            patch.object(probe, "PACKET_TIMEOUT_SECONDS", 0.5),
-            contextlib.redirect_stdout(io.StringIO()),
-        ):
-            count, flags_ok, _ = await probe._verify_live_packets(client)
-        self.assertEqual(count, 0)
-        self.assertTrue(flags_ok)
-        client.stop_notify.assert_awaited_once()
+            # 2. Mid-stream disconnect wakes immediately without waiting PACKET_TIMEOUT_SECONDS
+            client.stop_notify.reset_mock()
+            disc_event = asyncio.Event()
 
-        # 2. Mid-stream disconnect wakes immediately without waiting PACKET_TIMEOUT_SECONDS
-        client.stop_notify.reset_mock()
-        disc_event = asyncio.Event()
+            async def _start_then_drop(
+                _char: _FakeChar, cb: Callable[[Any, bytearray], None]
+            ) -> None:
+                cb(meas_char, bytearray(_encode_cps(150, 10, 2048, 5, 1024)))
 
-        async def _start_then_drop(_char: _FakeChar, cb: Callable[[Any, bytearray], None]) -> None:
-            cb(meas_char, bytearray(_encode_cps(150, 10, 2048, 5, 1024)))
+                async def _drop() -> None:
+                    await asyncio.sleep(0.01)
+                    client.is_connected = False
+                    disc_event.set()
 
-            async def _drop() -> None:
-                await asyncio.sleep(0.01)
-                client.is_connected = False
-                disc_event.set()
+                bg_tasks.append(asyncio.create_task(_drop()))
 
-            bg_tasks.append(asyncio.create_task(_drop()))
-
-        client.start_notify.side_effect = _start_then_drop
-        buf = io.StringIO()
-        with (
-            patch.object(probe, "PACKET_TIMEOUT_SECONDS", 5.0),
-            contextlib.redirect_stdout(buf),
-        ):
-            count, _, stream_healthy = await probe._verify_live_packets(client, disc_event)
-        self.assertEqual(count, 1)
-        self.assertFalse(stream_healthy)
-        self.assertIn("disconnected mid-stream", buf.getvalue())
-        client.stop_notify.assert_not_awaited()
-        for t in bg_tasks:
-            t.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await t
+            client.start_notify.side_effect = _start_then_drop
+            buf = io.StringIO()
+            with (
+                patch.object(probe, "PACKET_TIMEOUT_SECONDS", 5.0),
+                contextlib.redirect_stdout(buf),
+            ):
+                count, _, stream_healthy = await probe._verify_live_packets(client, disc_event)
+            self.assertEqual(count, 1)
+            self.assertFalse(stream_healthy)
+            self.assertIn("disconnected mid-stream", buf.getvalue())
+            client.stop_notify.assert_not_awaited()
+        finally:
+            for t in bg_tasks:
+                t.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await t
 
     async def test_run_probe_retry_and_slot_release_guarantees(self) -> None:
         stale_rpa = _bluez_device("5A:00:00:00:00:AA", "VeloSpark", "random")
         fresh_rpa = _bluez_device("6B:00:00:00:00:BB", "VeloSpark", "random")
         meas_char = _FakeChar(probe.CPS_MEAS, 10, ["read", "notify"])
-        cps_service = _FakeService(
-            probe.CPS_SVC,
-            [
-                meas_char,
-                _FakeChar(probe.SENSOR_LOC, 12, ["read"]),
-                _FakeChar(probe.CPS_FEAT, 14, ["read"]),
-            ],
-        )
+        cps_services = _make_cps_services(meas_char, include_companion=False)
 
         created_clients: list[AsyncMock] = []
 
         def _client_factory(target_or_addr: Any, **_kwargs: Any) -> AsyncMock:
             c = AsyncMock()
             c.is_connected = False
-            c.services = [cps_service]
+            c.services = cps_services
             addr = (
                 target_or_addr.address if isinstance(target_or_addr, BLEDevice) else target_or_addr
             )
@@ -484,11 +522,6 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
                 c.is_connected = False
                 return True
 
-            async def _read(char: _FakeChar) -> bytearray:
-                if char.uuid == probe.SENSOR_LOC:
-                    return bytearray([0x05])
-                return bytearray(struct.pack("<I", 0x0000000C))
-
             async def _start_notify(_char: _FakeChar, cb: Callable[[Any, bytearray], None]) -> None:
                 for i in range(5):
                     cb(
@@ -500,7 +533,7 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
 
             c.connect.side_effect = _connect
             c.disconnect.side_effect = _disconnect
-            c.read_gatt_char.side_effect = _read
+            c.read_gatt_char.side_effect = _default_gatt_read
             c.start_notify.side_effect = _start_notify
             created_clients.append(c)
             return c
@@ -526,6 +559,9 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
         self.assertIn("VERDICT: PASS — VeloSpark healthy", out.getvalue())
 
     async def test_run_probe_handles_scanner_adapter_error_gracefully(self) -> None:
+        with self.assertRaises(ValueError):
+            await probe.run_probe(duration=10, target_mode="auto")
+
         out = io.StringIO()
         with (
             patch.object(
@@ -651,82 +687,88 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
         client.is_connected = True
         client.services = [_FakeService(probe.CPS_SVC, [meas_char])]
         bg_tasks: list[asyncio.Task[None]] = []
+        try:
+            # 1. 5 packets at ~20 ms intervals -> flags_ok=False when flags != 0x0030
+            async def _start_five_bad_flags(
+                _char: _FakeChar, cb: Callable[[Any, bytearray], None]
+            ) -> None:
+                async def _emit() -> None:
+                    for i in range(5):
+                        cb(
+                            meas_char,
+                            bytearray(
+                                _encode_cps(
+                                    180,
+                                    10 + i * 2,
+                                    (i + 1) * 2048,
+                                    5 + i,
+                                    (i + 1) * 1024,
+                                    flags=0x0010,
+                                )
+                            ),
+                        )
+                        await asyncio.sleep(0.02)
 
-        # 1. 5 packets at ~20 ms intervals -> flags_ok=False when flags != 0x0030
-        async def _start_five_bad_flags(
-            _char: _FakeChar, cb: Callable[[Any, bytearray], None]
-        ) -> None:
-            async def _emit() -> None:
+                bg_tasks.append(asyncio.create_task(_emit()))
+
+            client.start_notify.side_effect = _start_five_bad_flags
+            bad_flags_out = io.StringIO()
+            with contextlib.redirect_stdout(bad_flags_out):
+                count, flags_ok, _ = await probe._verify_live_packets(client)
+            self.assertEqual(count, 5)
+            self.assertFalse(flags_ok)
+            bad_flags_text = bad_flags_out.getvalue()
+            self.assertNotIn("expected 0..32767", bad_flags_text)
+            self.assertRegex(bad_flags_text, r"\[1/5\] \d{2}:\d{2}:\d{2}\.\d{3} \(\+0\.000s\) \|")
+            self.assertRegex(
+                bad_flags_text, r"\[2/5\] \d{2}:\d{2}:\d{2}\.\d{3} \(\+\d+\.\d{3}s\) \|"
+            )
+
+            # 1b. Negative watts triggers a non-fatal warning while flags_ok remains True
+            async def _start_five_negative_watts(
+                _char: _FakeChar, cb: Callable[[Any, bytearray], None]
+            ) -> None:
                 for i in range(5):
                     cb(
                         meas_char,
                         bytearray(
-                            _encode_cps(
-                                180,
-                                10 + i * 2,
-                                (i + 1) * 2048,
-                                5 + i,
-                                (i + 1) * 1024,
-                                flags=0x0010,
-                            )
+                            _encode_cps(-15, 10 + i * 2, (i + 1) * 2048, 5 + i, (i + 1) * 1024)
                         ),
                     )
-                    await asyncio.sleep(0.02)
 
-            bg_tasks.append(asyncio.create_task(_emit()))
+            client.start_notify.side_effect = _start_five_negative_watts
+            neg_watts_out = io.StringIO()
+            with contextlib.redirect_stdout(neg_watts_out):
+                count, flags_ok, _ = await probe._verify_live_packets(client)
+            self.assertEqual(count, 5)
+            self.assertTrue(flags_ok)
+            self.assertIn("[WARN: Watts=-15, expected 0..32767]", neg_watts_out.getvalue())
 
-        client.start_notify.side_effect = _start_five_bad_flags
-        bad_flags_out = io.StringIO()
-        with contextlib.redirect_stdout(bad_flags_out):
-            count, flags_ok, _ = await probe._verify_live_packets(client)
-        self.assertEqual(count, 5)
-        self.assertFalse(flags_ok)
-        bad_flags_text = bad_flags_out.getvalue()
-        self.assertNotIn("expected 0..32767", bad_flags_text)
-        self.assertRegex(bad_flags_text, r"\[1/5\] \d{2}:\d{2}:\d{2}\.\d{3} \(\+0\.000s\) \|")
-        self.assertRegex(bad_flags_text, r"\[2/5\] \d{2}:\d{2}:\d{2}\.\d{3} \(\+\d+\.\d{3}s\) \|")
+            # 2. 5th packet queued right before disconnect_event.set() is still counted
+            disc_event = asyncio.Event()
 
-        # 1b. Negative watts triggers a non-fatal warning while flags_ok remains True
-        async def _start_five_negative_watts(
-            _char: _FakeChar, cb: Callable[[Any, bytearray], None]
-        ) -> None:
-            for i in range(5):
-                cb(
-                    meas_char,
-                    bytearray(_encode_cps(-15, 10 + i * 2, (i + 1) * 2048, 5 + i, (i + 1) * 1024)),
-                )
+            async def _start_five_then_drop(
+                _char: _FakeChar, cb: Callable[[Any, bytearray], None]
+            ) -> None:
+                for i in range(5):
+                    cb(
+                        meas_char,
+                        bytearray(
+                            _encode_cps(180, 10 + i * 2, (i + 1) * 2048, 5 + i, (i + 1) * 1024)
+                        ),
+                    )
+                disc_event.set()
 
-        client.start_notify.side_effect = _start_five_negative_watts
-        neg_watts_out = io.StringIO()
-        with contextlib.redirect_stdout(neg_watts_out):
-            count, flags_ok, _ = await probe._verify_live_packets(client)
-        self.assertEqual(count, 5)
-        self.assertTrue(flags_ok)
-        self.assertIn("[WARN: Watts=-15, expected 0..32767]", neg_watts_out.getvalue())
-
-        # 2. 5th packet queued right before disconnect_event.set() is still counted
-        disc_event = asyncio.Event()
-
-        async def _start_five_then_drop(
-            _char: _FakeChar, cb: Callable[[Any, bytearray], None]
-        ) -> None:
-            for i in range(5):
-                cb(
-                    meas_char,
-                    bytearray(_encode_cps(180, 10 + i * 2, (i + 1) * 2048, 5 + i, (i + 1) * 1024)),
-                )
-            disc_event.set()
-
-        client.start_notify.side_effect = _start_five_then_drop
-        with contextlib.redirect_stdout(io.StringIO()):
-            count, flags_ok, _ = await probe._verify_live_packets(client, disc_event)
-        self.assertEqual(count, 5)
-        self.assertTrue(flags_ok)
-
-        for t in bg_tasks:
-            t.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await t
+            client.start_notify.side_effect = _start_five_then_drop
+            with contextlib.redirect_stdout(io.StringIO()):
+                count, flags_ok, _ = await probe._verify_live_packets(client, disc_event)
+            self.assertEqual(count, 5)
+            self.assertTrue(flags_ok)
+        finally:
+            for t in bg_tasks:
+                t.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await t
 
     async def test_run_probe_bridge_pass_zero_packets_and_not_found(self) -> None:
         # 1. Neither device found -> rc=1
@@ -745,24 +787,7 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
         # 2. Bridge end-to-end PASS -> rc=0, then 0 packets -> rc=1
         bridge_dev = _bluez_device("24:0A:C4:00:00:01", "VeloSparkP", "public")
         meas_char = _FakeChar(probe.CPS_MEAS, 10, ["read", "notify"])
-        bridge_services = [
-            _FakeService(
-                probe.CPS_SVC,
-                [
-                    meas_char,
-                    _FakeChar(probe.SENSOR_LOC, 12, ["read"]),
-                    _FakeChar(probe.CPS_FEAT, 14, ["read"]),
-                ],
-            ),
-            _FakeService(probe.BATTERY_SVC, [_FakeChar(probe.BATTERY_LEVEL, 20, ["read"])]),
-            _FakeService(
-                probe.DEVICE_INFO_SVC,
-                [
-                    _FakeChar(probe.MANUFACTURER_NAME, 30, ["read"]),
-                    _FakeChar(probe.MODEL_NUMBER, 32, ["read"]),
-                ],
-            ),
-        ]
+        bridge_services = _make_cps_services(meas_char)
 
         for emit_packets, expected_rc, expected_msg in [
             (True, 0, "VERDICT: PASS — VeloSparkP healthy"),
@@ -784,17 +809,6 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
                     c.is_connected = False
                     return True
 
-                async def _read(char: _FakeChar) -> bytearray:
-                    if char.uuid == probe.SENSOR_LOC:
-                        return bytearray([0x05])
-                    if char.uuid == probe.BATTERY_LEVEL:
-                        return bytearray([100])
-                    if char.uuid == probe.MANUFACTURER_NAME:
-                        return bytearray(b"VeloSpark")
-                    if char.uuid == probe.MODEL_NUMBER:
-                        return bytearray(b"VeloSpark Bridge CPS")
-                    return bytearray(struct.pack("<I", 0x0000000C))
-
                 async def _start_notify(
                     _char: _FakeChar, cb: Callable[[Any, bytearray], None]
                 ) -> None:
@@ -815,7 +829,7 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
 
                 c.connect.side_effect = _connect
                 c.disconnect.side_effect = _disconnect
-                c.read_gatt_char.side_effect = _read
+                c.read_gatt_char.side_effect = _default_gatt_read
                 c.start_notify.side_effect = _start_notify
                 return c
 
@@ -838,28 +852,10 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
     async def test_duration_mode_streams_until_deadline_and_passes_verdict(self) -> None:
         bridge_dev = _bluez_device("24:0A:C4:00:00:01", "VeloSparkP", "public")
         meas_char = _FakeChar(probe.CPS_MEAS, 10, ["read", "notify"])
-        bridge_services = [
-            _FakeService(
-                probe.CPS_SVC,
-                [
-                    meas_char,
-                    _FakeChar(probe.SENSOR_LOC, 12, ["read"]),
-                    _FakeChar(probe.CPS_FEAT, 14, ["read"]),
-                ],
-            ),
-            _FakeService(probe.BATTERY_SVC, [_FakeChar(probe.BATTERY_LEVEL, 20, ["read"])]),
-            _FakeService(
-                probe.DEVICE_INFO_SVC,
-                [
-                    _FakeChar(probe.MANUFACTURER_NAME, 30, ["read"]),
-                    _FakeChar(probe.MODEL_NUMBER, 32, ["read"]),
-                ],
-            ),
-        ]
 
         c = AsyncMock()
         c.is_connected = False
-        c.services = bridge_services
+        c.services = _make_cps_services(meas_char)
 
         async def _connect() -> bool:
             c.is_connected = True
@@ -868,17 +864,6 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
         async def _disconnect() -> bool:
             c.is_connected = False
             return True
-
-        async def _read(char: _FakeChar) -> bytearray:
-            if char.uuid == probe.SENSOR_LOC:
-                return bytearray([0x05])
-            if char.uuid == probe.BATTERY_LEVEL:
-                return bytearray([100])
-            if char.uuid == probe.MANUFACTURER_NAME:
-                return bytearray(b"VeloSpark")
-            if char.uuid == probe.MODEL_NUMBER:
-                return bytearray(b"VeloSpark Bridge CPS")
-            return bytearray(struct.pack("<I", 0x0000000C))
 
         async def _start_notify(_char: _FakeChar, cb: Callable[[Any, bytearray], None]) -> None:
             for i in range(7):
@@ -891,7 +876,7 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
 
         c.connect.side_effect = _connect
         c.disconnect.side_effect = _disconnect
-        c.read_gatt_char.side_effect = _read
+        c.read_gatt_char.side_effect = _default_gatt_read
         c.start_notify.side_effect = _start_notify
 
         out = io.StringIO()
@@ -918,24 +903,7 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
     async def test_duration_mode_fails_on_mid_stream_stall_and_disconnect(self) -> None:
         bridge_dev = _bluez_device("24:0A:C4:00:00:01", "VeloSparkP", "public")
         meas_char = _FakeChar(probe.CPS_MEAS, 10, ["read", "notify"])
-        bridge_services = [
-            _FakeService(
-                probe.CPS_SVC,
-                [
-                    meas_char,
-                    _FakeChar(probe.SENSOR_LOC, 12, ["read"]),
-                    _FakeChar(probe.CPS_FEAT, 14, ["read"]),
-                ],
-            ),
-            _FakeService(probe.BATTERY_SVC, [_FakeChar(probe.BATTERY_LEVEL, 20, ["read"])]),
-            _FakeService(
-                probe.DEVICE_INFO_SVC,
-                [
-                    _FakeChar(probe.MANUFACTURER_NAME, 30, ["read"]),
-                    _FakeChar(probe.MODEL_NUMBER, 32, ["read"]),
-                ],
-            ),
-        ]
+        bridge_services = _make_cps_services(meas_char)
 
         for trigger_disconnect in (False, True):
 
@@ -959,17 +927,6 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
                         disconnected_callback(c)
                     return True
 
-                async def _read(char: _FakeChar) -> bytearray:
-                    if char.uuid == probe.SENSOR_LOC:
-                        return bytearray([0x05])
-                    if char.uuid == probe.BATTERY_LEVEL:
-                        return bytearray([100])
-                    if char.uuid == probe.MANUFACTURER_NAME:
-                        return bytearray(b"VeloSpark")
-                    if char.uuid == probe.MODEL_NUMBER:
-                        return bytearray(b"VeloSpark Bridge CPS")
-                    return bytearray(struct.pack("<I", 0x0000000C))
-
                 async def _start_notify(
                     _char: _FakeChar, cb: Callable[[Any, bytearray], None]
                 ) -> None:
@@ -980,7 +937,7 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
 
                 c.connect.side_effect = _connect
                 c.disconnect.side_effect = _disconnect
-                c.read_gatt_char.side_effect = _read
+                c.read_gatt_char.side_effect = _default_gatt_read
                 c.start_notify.side_effect = _start_notify
                 return c
 
@@ -1005,35 +962,15 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
 
     async def test_validate_csc_gatt_and_profile_isolation(self) -> None:
         csc_meas = _FakeChar(probe.CSC_MEAS, 10, ["read", "notify"])
-        csc_feat = _FakeChar(probe.CSC_FEAT, 12, ["read"])
-        sensor_loc = _FakeChar(probe.SENSOR_LOC, 14, ["read"])
         sc_ctrl = _FakeChar(probe.SC_CTRL, 16, ["write", "indicate"])
-        csc_services = [
-            _FakeService(probe.CSC_SVC, [csc_meas, csc_feat, sensor_loc, sc_ctrl]),
-            _FakeService(probe.BATTERY_SVC, [_FakeChar(probe.BATTERY_LEVEL, 20, ["read"])]),
-            _FakeService(
-                probe.DEVICE_INFO_SVC,
-                [
-                    _FakeChar(probe.MANUFACTURER_NAME, 30, ["read"]),
-                    _FakeChar(probe.MODEL_NUMBER, 32, ["read"]),
-                ],
-            ),
-        ]
+        csc_services = _make_csc_services(csc_meas, sc_ctrl)
 
         c = AsyncMock()
         c.services = csc_services
         sc_cb: Callable[[Any, bytearray], None] | None = None
 
         async def _read(char: _FakeChar) -> bytearray:
-            if char.uuid == probe.CSC_FEAT:
-                return bytearray(struct.pack("<H", 0x0003))
-            if char.uuid == probe.SENSOR_LOC:
-                return bytearray([0x05])
-            if char.uuid == probe.BATTERY_LEVEL:
-                return bytearray([100])
-            if char.uuid == probe.MANUFACTURER_NAME:
-                return bytearray(b"VeloSpark")
-            return bytearray(b"VeloSpark Bridge CSC")
+            return await _default_gatt_read(char, model_name=b"VeloSpark Bridge CSC")
 
         async def _start_notify(char: _FakeChar, cb: Callable[[Any, bytearray], None]) -> None:
             nonlocal sc_cb
@@ -1076,52 +1013,9 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
             is_cps = target is cps_dev
 
             if is_csc:
-                c.services = [
-                    _FakeService(
-                        probe.CSC_SVC,
-                        [
-                            csc_meas,
-                            _FakeChar(probe.CSC_FEAT, 12, ["read"]),
-                            _FakeChar(probe.SENSOR_LOC, 14, ["read"]),
-                            sc_ctrl,
-                        ],
-                    ),
-                    _FakeService(probe.BATTERY_SVC, [_FakeChar(probe.BATTERY_LEVEL, 20, ["read"])]),
-                    _FakeService(
-                        probe.DEVICE_INFO_SVC,
-                        [
-                            _FakeChar(probe.MANUFACTURER_NAME, 30, ["read"]),
-                            _FakeChar(probe.MODEL_NUMBER, 32, ["read"]),
-                        ],
-                    ),
-                ]
+                c.services = _make_csc_services(csc_meas, sc_ctrl)
             else:
-                svcs = [
-                    _FakeService(
-                        probe.CPS_SVC,
-                        [
-                            cps_meas,
-                            _FakeChar(probe.SENSOR_LOC, 14, ["read"]),
-                            _FakeChar(probe.CPS_FEAT, 15, ["read"]),
-                        ],
-                    ),
-                ]
-                if is_cps:
-                    svcs.extend(
-                        [
-                            _FakeService(
-                                probe.BATTERY_SVC, [_FakeChar(probe.BATTERY_LEVEL, 20, ["read"])]
-                            ),
-                            _FakeService(
-                                probe.DEVICE_INFO_SVC,
-                                [
-                                    _FakeChar(probe.MANUFACTURER_NAME, 30, ["read"]),
-                                    _FakeChar(probe.MODEL_NUMBER, 32, ["read"]),
-                                ],
-                            ),
-                        ]
-                    )
-                c.services = svcs
+                c.services = _make_cps_services(cps_meas, include_companion=is_cps)
 
             async def _connect() -> bool:
                 c.is_connected = True
@@ -1130,19 +1024,6 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
             async def _disconnect() -> bool:
                 c.is_connected = False
                 return True
-
-            async def _read(char: _FakeChar) -> bytearray:
-                if char.uuid == probe.CSC_FEAT:
-                    return bytearray(struct.pack("<H", 0x0003))
-                if char.uuid == probe.CPS_FEAT:
-                    return bytearray(struct.pack("<I", 0x0000000C))
-                if char.uuid == probe.SENSOR_LOC:
-                    return bytearray([0x05])
-                if char.uuid == probe.BATTERY_LEVEL:
-                    return bytearray([100])
-                if char.uuid == probe.MANUFACTURER_NAME:
-                    return bytearray(b"VeloSpark")
-                return bytearray(b"VeloSpark Bridge CPS")
 
             async def _start_notify(char: _FakeChar, cb: Callable[[Any, bytearray], None]) -> None:
                 nonlocal sc_cb
@@ -1165,7 +1046,7 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
 
             c.connect.side_effect = _connect
             c.disconnect.side_effect = _disconnect
-            c.read_gatt_char.side_effect = _read
+            c.read_gatt_char.side_effect = _default_gatt_read
             c.start_notify.side_effect = _start_notify
             c.write_gatt_char.side_effect = _write
             return c
@@ -1257,13 +1138,14 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
         csc_dev = _bluez_device("24:0A:C4:00:00:02", "VeloSparkS", "public")
         console_dev = _bluez_device("5A:00:00:00:00:01", "VeloSpark", "random")
 
-        _FakeScanner.scripted_events = [
+        scripted_events = [
             (0.0, cps_dev, _make_adv("VeloSparkP", [probe.CPS_SVC])),
             (0.01, csc_dev, _make_adv("VeloSparkS", [probe.CSC_SVC])),
             (0.02, console_dev, _make_adv("VeloSpark", [probe.CPS_SVC])),
         ]
 
         with (
+            patch.object(_FakeScanner, "scripted_events", scripted_events),
             patch.object(probe, "BleakScanner", _FakeScanner),
             patch("velospark_probe.asyncio.sleep", AsyncMock()),
             contextlib.redirect_stdout(io.StringIO()),
@@ -1280,25 +1162,7 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
         csc_dev = _bluez_device("24:0A:C4:00:00:02", "VeloSparkS", "public")
         csc_meas = _FakeChar(probe.CSC_MEAS, 11, ["read", "notify"])
         sc_ctrl = _FakeChar(probe.SC_CTRL, 16, ["write", "indicate"])
-        csc_services = [
-            _FakeService(
-                probe.CSC_SVC,
-                [
-                    csc_meas,
-                    _FakeChar(probe.CSC_FEAT, 12, ["read"]),
-                    _FakeChar(probe.SENSOR_LOC, 14, ["read"]),
-                    sc_ctrl,
-                ],
-            ),
-            _FakeService(probe.BATTERY_SVC, [_FakeChar(probe.BATTERY_LEVEL, 20, ["read"])]),
-            _FakeService(
-                probe.DEVICE_INFO_SVC,
-                [
-                    _FakeChar(probe.MANUFACTURER_NAME, 30, ["read"]),
-                    _FakeChar(probe.MODEL_NUMBER, 32, ["read"]),
-                ],
-            ),
-        ]
+        csc_services = _make_csc_services(csc_meas, sc_ctrl)
 
         for emit_bad_flags, expected_msg in [
             (True, "Flags != 0x03."),
@@ -1322,15 +1186,7 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
                     return True
 
                 async def _read(char: _FakeChar) -> bytearray:
-                    if char.uuid == probe.CSC_FEAT:
-                        return bytearray(struct.pack("<H", 0x0003))
-                    if char.uuid == probe.SENSOR_LOC:
-                        return bytearray([0x05])
-                    if char.uuid == probe.BATTERY_LEVEL:
-                        return bytearray([100])
-                    if char.uuid == probe.MANUFACTURER_NAME:
-                        return bytearray(b"VeloSpark")
-                    return bytearray(b"VeloSpark Bridge CSC")
+                    return await _default_gatt_read(char, model_name=b"VeloSpark Bridge CSC")
 
                 async def _start_notify(
                     char: _FakeChar, cb: Callable[[Any, bytearray], None]

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import struct
 import sys
 from collections.abc import Callable, Iterable, Sequence
@@ -24,6 +25,9 @@ from bleak.backends.characteristic import BleakGATTCharacteristic
 from bleak.backends.device import BLEDevice
 from bleak.backends.scanner import AdvertisementData
 from bleak.exc import BleakError
+
+TargetMode = Literal["auto", "cps", "csc", "console"]
+Profile = Literal["cps", "csc"]
 
 # Standard 16-bit Bluetooth SIG UUIDs expanded to 128-bit Base UUID
 CPS_SVC = "00001818-0000-1000-8000-00805F9B34FB"
@@ -59,7 +63,6 @@ _STRUCT_UINT32_LE = struct.Struct("<I")
 
 CPS_BRIDGE_NAME = "VeloSparkP"
 CSC_BRIDGE_NAME = "VeloSparkS"
-BRIDGE_NAME = CPS_BRIDGE_NAME
 CONSOLE_NAME = "VeloSpark"
 
 EXPECTED_SENSOR_LOC = 0x05  # Left Crank
@@ -183,10 +186,6 @@ class ScanResult:
     csc_bridge: BLEDevice | None = None
     console: BLEDevice | None = None
     console_candidates: list[BLEDevice] = field(default_factory=list)
-
-    @property
-    def bridge(self) -> BLEDevice | None:
-        return self.cps_bridge
 
 
 def decode_cps_measurement(data: bytes | bytearray | memoryview) -> CPSMeasurement:
@@ -413,20 +412,14 @@ def _has_cps_uuid(service_uuids: Iterable[str] | None) -> bool:
     """Return True if 0x1818 Cycling Power Service is present in advertised service UUIDs."""
     if not service_uuids:
         return False
-    for uuid_str in service_uuids:
-        if uuid_str.lower() in _CPS_SVC_ALIASES:
-            return True
-    return False
+    return any(uuid_str.lower() in _CPS_SVC_ALIASES for uuid_str in service_uuids)
 
 
 def _has_csc_uuid(service_uuids: Iterable[str] | None) -> bool:
     """Return True if 0x1816 Cycling Speed & Cadence Service is present in advertised UUIDs."""
     if not service_uuids:
         return False
-    for uuid_str in service_uuids:
-        if uuid_str.lower() in _CSC_SVC_ALIASES:
-            return True
-    return False
+    return any(uuid_str.lower() in _CSC_SVC_ALIASES for uuid_str in service_uuids)
 
 
 def _has_complete_winrt_details(device: BLEDevice) -> bool:
@@ -453,7 +446,7 @@ async def _wait_until(event: asyncio.Event, deadline: float) -> bool:
         return event.is_set()
 
 
-async def discover_targets(scan_timeout: float, target_mode: str = "auto") -> ScanResult:
+async def discover_targets(scan_timeout: float, target_mode: TargetMode = "auto") -> ScanResult:
     """Scan BLE advertisements for VeloSparkP (CPS), VeloSparkS (CSC), and VeloSpark (Console)."""
     result = ScanResult()
     any_detected = asyncio.Event()
@@ -614,22 +607,6 @@ def _find_service_characteristics(
     return matches
 
 
-def _find_cps_characteristics(
-    client: BleakClient,
-    char_uuid: str,
-    required_prop: str | None = None,
-    strict_prop: bool = False,
-) -> list[BleakGATTCharacteristic]:
-    """Return matching characteristics inside 0x1818 service(s) to avoid UUID ambiguity."""
-    return _find_service_characteristics(
-        client,
-        _CPS_SVC_LOWER,
-        char_uuid,
-        required_prop=required_prop,
-        strict_prop=strict_prop,
-    )
-
-
 async def _read_service_char(
     client: BleakClient,
     service_uuid_lower: str,
@@ -658,11 +635,6 @@ async def _read_service_char(
     if last_exc is not None:
         raise last_exc
     raise ValueError(f"Characteristic {char_uuid} not found in {service_label}")
-
-
-async def _read_cps_char(client: BleakClient, char_uuid: str) -> bytearray:
-    """Read a 0x1818 characteristic by object/handle with a bounded per-read timeout."""
-    return await _read_service_char(client, _CPS_SVC_LOWER, "0x1818", char_uuid)
 
 
 async def _validate_bridge_companion_services(client: BleakClient, service_uuids: set[str]) -> bool:
@@ -750,13 +722,11 @@ async def _validate_sc_control_point(client: BleakClient) -> bool:
             )
             await asyncio.wait_for(resp_event.wait(), timeout=GATT_READ_TIMEOUT_SECONDS)
         finally:
-            try:
+            with contextlib.suppress(Exception):
                 await asyncio.wait_for(
                     client.stop_notify(sc_char),
                     timeout=STOP_NOTIFY_TIMEOUT_SECONDS,
                 )
-            except Exception:
-                pass
     except Exception as exc:
         print(f"[FAIL] Char 0x2A55:    SC Control Point check failed ({exc})")
         return False
@@ -851,7 +821,7 @@ async def _validate_csc_gatt(client: BleakClient, service_uuids: set[str]) -> bo
 async def _validate_gatt(
     client: BleakClient,
     is_bridge: bool,
-    profile: Literal["cps", "csc"] = "cps",
+    profile: Profile = "cps",
 ) -> bool:
     """Validate required GATT services and Cycling Power or CSC characteristics."""
     service_uuids = {svc.uuid.lower() for svc in client.services}
@@ -875,9 +845,10 @@ async def _validate_gatt(
         all_ok = False
 
     # 0x2A63 Cycling Power Measurement (Notify)
-    meas_all = _find_cps_characteristics(client, CPS_MEAS)
-    meas_notify = _find_cps_characteristics(
+    meas_all = _find_service_characteristics(client, _CPS_SVC_LOWER, CPS_MEAS)
+    meas_notify = _find_service_characteristics(
         client,
+        _CPS_SVC_LOWER,
         CPS_MEAS,
         required_prop="notify",
         strict_prop=True,
@@ -893,7 +864,7 @@ async def _validate_gatt(
 
     # 0x2A5D Sensor Location
     try:
-        loc_raw = await _read_cps_char(client, SENSOR_LOC)
+        loc_raw = await _read_service_char(client, _CPS_SVC_LOWER, "0x1818", SENSOR_LOC)
         if len(loc_raw) < 1:
             print("[FAIL] Char 0x2A5D:    Invalid length (0 bytes)")
             all_ok = False
@@ -905,7 +876,7 @@ async def _validate_gatt(
             elif is_bridge:
                 print(
                     f"[FAIL] Char 0x2A5D:    0x{loc_val:02X} "
-                    f"({loc_name}; Garmin profile requires 0x05 Left Crank)"
+                    f"({loc_name}; bridge profile requires 0x05 Left Crank)"
                 )
                 all_ok = False
             else:
@@ -918,7 +889,7 @@ async def _validate_gatt(
 
     # 0x2A65 Cycling Power Feature
     try:
-        feat_raw = await _read_cps_char(client, CPS_FEAT)
+        feat_raw = await _read_service_char(client, _CPS_SVC_LOWER, "0x1818", CPS_FEAT)
         if len(feat_raw) < 4:
             print(f"[FAIL] Char 0x2A65:    Invalid length ({len(feat_raw)} bytes)")
             all_ok = False
@@ -931,7 +902,7 @@ async def _validate_gatt(
                 print(f"[WARN] Char 0x2A65:    0x{feat_val:08X} ({feat_desc}; expected 0x0000000C)")
             else:
                 reason = (
-                    "Garmin profile requires 0x0000000C"
+                    "bridge profile requires 0x0000000C"
                     if is_bridge
                     else "missing Wheel/Crank Rev bits 0x0000000C"
                 )
@@ -948,13 +919,13 @@ async def _verify_live_packets(
     client: BleakClient,
     disconnected_event: asyncio.Event | None = None,
     duration: int | None = None,
-    profile: Literal["cps", "csc"] = "cps",
+    profile: Profile = "cps",
 ) -> tuple[int, bool, bool]:
     """Subscribe to 0x2A63 or 0x2A5B and collect REQUIRED_PACKETS or monitor for `duration`s.
 
     Enforces both a per-packet idle timeout and an overall stream deadline so malformed
     packet floods or mid-stream disconnects can never hold a BLE slot indefinitely.
-    Returns (valid_packet_count, flags_ok).
+    Returns (valid_packet_count, flags_ok, stream_healthy).
     """
     is_csc = profile == "csc"
     svc_uuid = _CSC_SVC_LOWER if is_csc else _CPS_SVC_LOWER
@@ -1101,19 +1072,15 @@ async def _verify_live_packets(
     finally:
         if disconnect_waiter is not None:
             disconnect_waiter.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await disconnect_waiter
-            except asyncio.CancelledError:
-                pass
         if getattr(client, "is_connected", True) and not dropped_mid_stream:
             for char in subscribed:
-                try:
+                with contextlib.suppress(Exception):
                     await asyncio.wait_for(
                         client.stop_notify(char),
                         timeout=STOP_NOTIFY_TIMEOUT_SECONDS,
                     )
-                except Exception:
-                    pass
 
     if dropped_mid_stream and (duration is not None or received < REQUIRED_PACKETS):
         if duration is None:
@@ -1148,12 +1115,12 @@ def _select_target(
     scan: ScanResult,
     failed_addrs: set[str],
     retry: bool = False,
-    target_mode: str = "auto",
-) -> tuple[BLEDevice, bool, str, bool, Literal["cps", "csc"]] | None:
+    target_mode: TargetMode = "auto",
+) -> tuple[BLEDevice, bool, str, bool, Profile] | None:
     """Pick Bridge (CPS or CSC) or Console from a scan, print selection, and validate address."""
     target: BLEDevice | None = None
     is_bridge = False
-    profile: Literal["cps", "csc"] = "cps"
+    profile: Profile = "cps"
 
     if target_mode == "cps":
         target = scan.cps_bridge
@@ -1238,7 +1205,7 @@ async def _connect_and_inspect(
     target_name: str,
     is_bridge: bool,
     duration: int | None = None,
-    profile: Literal["cps", "csc"] = "cps",
+    profile: Profile = "cps",
 ) -> tuple[bool, int, bool, bool]:
     """Connect with bounded timeouts, validate GATT + live packets, and always release slot."""
     disconnected_event = asyncio.Event()
@@ -1276,8 +1243,7 @@ async def _connect_and_inspect(
                     print(f"[PASS] Disconnected cleanly from {target_name} (BLE slot released)")
             except Exception as disc_exc:
                 print(
-                    f"[WARN] Disconnect cleanup warning for {target_name}: "
-                    f"{type(disc_exc).__name__}: {disc_exc}"
+                    f"[WARN] Disconnect cleanup warning for {target_name}: {_format_exc(disc_exc)}"
                 )
 
 
@@ -1289,7 +1255,7 @@ def _format_exc(exc: BaseException) -> str:
 
 async def _safe_discover_targets(
     scan_timeout: float,
-    target_mode: str = "auto",
+    target_mode: TargetMode = "auto",
 ) -> ScanResult | None:
     """Run BLE discovery and report adapter-off/OS radio errors cleanly."""
     try:
@@ -1302,7 +1268,7 @@ async def _safe_discover_targets(
 
 async def _probe_single_target(
     scan: ScanResult,
-    target_mode: str,
+    target_mode: TargetMode,
     duration: int | None,
     any_bridge_found: bool = False,
     explicit_target: bool = False,
@@ -1321,10 +1287,6 @@ async def _probe_single_target(
     max_attempts = 2
 
     for attempt in range(1, max_attempts + 1):
-        gatt_ok = False
-        packets = 0
-        flags_ok = True
-        stream_healthy = True
         try:
             gatt_ok, packets, flags_ok, stream_healthy = await _connect_and_inspect(
                 target,
@@ -1447,8 +1409,10 @@ async def _probe_single_target(
     return 0
 
 
-async def run_probe(duration: int | None = None, target_mode: str = "auto") -> int:
+async def run_probe(duration: int | None = None, target_mode: TargetMode = "auto") -> int:
     """Execute the VeloSpark diagnostic workflow and return exit code."""
+    if duration is not None and target_mode == "auto":
+        raise ValueError("duration requires an explicit target_mode ('cps', 'csc', or 'console')")
     if target_mode == "cps":
         scan_desc = f"{CPS_BRIDGE_NAME} (0x1818)"
     elif target_mode == "csc":
@@ -1466,7 +1430,7 @@ async def run_probe(duration: int | None = None, target_mode: str = "auto") -> i
 
     any_bridge_found = scan.cps_bridge is not None or scan.csc_bridge is not None
     if target_mode == "auto":
-        targets_to_probe: list[tuple[str, str]] = []
+        targets_to_probe: list[tuple[TargetMode, str]] = []
         if scan.cps_bridge is not None:
             targets_to_probe.append(("cps", CPS_BRIDGE_NAME))
         if scan.csc_bridge is not None:
@@ -1579,10 +1543,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Run the VeloSpark Probe CLI."""
     reconfigure = getattr(sys.stdout, "reconfigure", None)
     if callable(reconfigure):
-        try:
+        with contextlib.suppress(Exception):
             reconfigure(line_buffering=True)
-        except Exception:
-            pass
 
     args = list(sys.argv[1:] if argv is None else argv)
     parser = _build_arg_parser()
