@@ -19,8 +19,10 @@ For the full ecosystem architecture, hardware baseline, and end-to-end setup, se
 flowchart TD
     Start["Run Probe (No Arguments)"] --> Scan["Non-Connective BLE Scan for VeloSparkP (0x1818), VeloSparkS (0x1816), and VeloSpark (0x1818)"]
     Scan --> Found{"What Is Advertising?"}
-    Found -->|"Bridge(s) Found (VeloSparkP / VeloSparkS)"| Yield["Yield ~2s if VeloSpark also visible so Bridges claim console slots"]
-    Yield --> CheckBridge["Connect to each Bridge (1 of 2 slots), verify Public MAC + GATT + 5 packets, Auto-Disconnect"]
+    Found -->|"Both Bridges Found (VeloSparkP + VeloSparkS)"| YieldBoth["Yield ~2s if VeloSpark also visible so Bridges claim console slots"]
+    YieldBoth --> CheckBoth["Connect to VeloSparkP and VeloSparkS (1 of 2 slots each), verify Public MAC + GATT + 5 packets, Auto-Disconnect"]
+    Found -->|"1 Bridge Found (+ optional VeloSpark)"| YieldOne["Yield ~2s if VeloSpark also visible so Bridge claims its console slot"]
+    YieldOne --> CheckOne["Connect to that Bridge (and VeloSpark if visible), verify GATT + 5 packets each, Auto-Disconnect"]
     Found -->|"Only VeloSpark (Console) Found"| CheckSvc["Connect to VeloSpark (1 of 2 slots), verify RPA + 0x1818 + 5 packets, Auto-Disconnect"]
     Found -->|"Nothing Found"| Guide["Print checklist (Console awake & Bluetooth ON? Service running? Bridge USB powered?)"]
 ```
@@ -41,7 +43,7 @@ flowchart TD
 | **Guaranteed Auto-Disconnect** | Enforces strict connect (`15s`), read (`5s`), idle-packet (`8s`), overall-stream (`15s`), and disconnect (`30s`) timeouts inside `try/finally` so BLE client slots are always released, even on malformed packets or `Ctrl+C`. |
 
 ### Core Design Principles
-* **Turn On & Verify (Zero Arguments by Default)**: No IP addresses, MAC addresses, or required CLI flags; just run the script to verify 5 packets. For extended live monitoring (e.g. walking to the bike and pedaling), pass an optional `-d <seconds>` / `--duration <seconds>` (`1..300`). Invalid flags or out-of-range durations fail fast with exit code `1`.
+* **Turn On & Verify (Zero Arguments by Default)**: No IP addresses, MAC addresses, or required CLI flags; just run the script to verify 5 packets. For extended live monitoring (e.g. walking to the bike and pedaling), pass an explicit target with `-d`/`--duration` (`-t cps|csc|console -d <1..300>`). Invalid flags, `-d` without `-t`, or out-of-range durations fail fast with exit code `1`.
 * **Slot-Safe by Default**: Never permanently occupies a BLE slot; always calls `stop_notify()` (bounded to `2.0s`) for explicit BlueZ/WinRT CCCD cleanup before `disconnect()` after verifying 5 live packets (or completing `-d/--duration` / `Ctrl+C` / bounded timeouts).
 * **Actionable Diagnostics**: Clearly distinguishes between a missing `VeloSpark` console broadcast, a missing `VeloSparkP` / `VeloSparkS` bridge broadcast, and a bridge advertising without an active upstream `0x2A63` feed.
 * **On-Demand Live Inspection**: As the ecosystem's dedicated diagnostic tool, `Probe` intentionally streams line-buffered live decoded `0x2A63` telemetry and GATT validation results to `stdout` when run, replacing the need for continuous telemetry logging in `Service` and `Bridge`.
@@ -127,11 +129,11 @@ uv run --isolated --no-project --with "bleak>=0.22.0,<4.0.0" velospark_probe.py
 
 `Probe` detects `VeloSparkP` and/or `VeloSparkS`, validates their static Public MACs, GATT services (`0x1818` / `0x1816`, `0x180F`, `0x180A`), characteristics, and 5 live packets, and **disconnects automatically**.
 
-To monitor live `0x2A63` telemetry for an extended window (`1..300` seconds) instead of stopping after 5 packets:
+To monitor live telemetry on a specific node for an extended window (`1..300` seconds) instead of stopping after 5 packets, pass `-t cps`, `-t csc`, or `-t console` alongside `-d`/`--duration`:
 ```bash
-uv run --isolated --no-project --with "bleak>=0.22.0,<4.0.0" velospark_probe.py -d 180
+uv run --isolated --no-project --with "bleak>=0.22.0,<4.0.0" velospark_probe.py -t cps -d 180
 ```
-*(Or `uv run python velospark_probe.py --duration 180` inside `probe/`. Note that `Probe` holds 1 BLE client slot until the duration completes or you press `Ctrl+C`.)*
+*(Or `uv run python velospark_probe.py -t cps --duration 180` inside `probe/`. Note that `Probe` holds 1 BLE client slot until the duration completes or you press `Ctrl+C`.)*
 
 <details>
 <summary><strong>Example: Healthy Output</strong></summary>

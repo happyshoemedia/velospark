@@ -43,7 +43,7 @@ Once you have your ESP32-S3 board in hand, initial setup is a one-time ~10-minut
 ### Quick Install (No Code / No Toolchain)
 1. **Put `VeloSpark Service` on the Peloton**: Download `velospark-service-<tag>.apk` from **[GitHub Releases](https://github.com/happyshoemedia/velospark/releases)** and install it using **OpenPelo** (or `adb` over Wi-Fi, then reboot or start the service).
 2. **Flash & Plug In the ESP32-S3 Bridge**: Open the **[VeloSpark Bridge Web Flasher](https://happyshoemedia.github.io/velospark/)** in Chrome or Edge *(Safari and Firefox don't support USB web flashing)*, plug in your ESP32-S3 via USB-C, click **Connect** to select the serial device, then click **Install**, and plug it into 5V USB power near the bike.
-3. **Pair Your Watch & Ride**: Add **`VeloSpark`** as a Power sensor on your watch.
+3. **Pair Your Watch & Ride**: Add **`VeloSparkP`** as a Power sensor and/or **`VeloSparkS`** as a Speed/Cadence sensor (`2096 mm` wheel size) on your watch.
 
 Follow the steps below for details.
 
@@ -168,7 +168,7 @@ Once installed, jump straight to **[Step 3: Flash & Power On `VeloSpark Bridge`]
 ## Management & Troubleshooting
 
 ### Optional Diagnostics (`VeloSpark Probe`)
-If anything isn't connecting, download **`velospark_probe.py`** from **[GitHub Releases](https://github.com/happyshoemedia/velospark/releases)** (or use `probe/velospark_probe.py` from a repo checkout) and run it from that folder (e.g., `cd ~/Downloads`) with **zero arguments** by default (or pass `-d <seconds>` / `--duration <seconds>` for longer diagnostic windows when your computer is in another room) using [`uv`](https://docs.astral.sh/uv/) (install with `winget install astral-sh.uv` on Windows 11, `brew install uv` on macOS, or `curl -LsSf https://astral.sh/uv/install.sh | sh` on Linux; see [probe/README.md](probe/README.md)):
+If anything isn't connecting, download **`velospark_probe.py`** from **[GitHub Releases](https://github.com/happyshoemedia/velospark/releases)** (or use `probe/velospark_probe.py` from a repo checkout) and run it from that folder (e.g., `cd ~/Downloads`) with **zero arguments** by default (or pass `-t cps|csc|console -d <seconds>` for longer diagnostic windows when your computer is in another room) using [`uv`](https://docs.astral.sh/uv/) (install with `winget install astral-sh.uv` on Windows 11, `brew install uv` on macOS, or `curl -LsSf https://astral.sh/uv/install.sh | sh` on Linux; see [probe/README.md](probe/README.md)):
 ```bash
 # Windows 11 (PowerShell), macOS, or Linux (zero-install via uv):
 uv run --isolated --no-project --with "bleak>=0.22.0,<4.0.0" velospark_probe.py
@@ -187,8 +187,10 @@ uv run --isolated --no-project --with "bleak>=0.22.0,<4.0.0" velospark_probe.py
 flowchart TD
     Start["Run Probe (No Arguments)"] --> Scan["Non-Connective BLE Scan for VeloSparkP (0x1818), VeloSparkS (0x1816), and VeloSpark (0x1818)"]
     Scan --> Found{"What Is Advertising?"}
-    Found -->|"Bridge(s) Found (VeloSparkP / VeloSparkS)"| Yield["Yield ~2s if VeloSpark also visible so Bridges claim console slots"]
-    Yield --> CheckBridge["Connect to each Bridge (1 of 2 slots), verify Public MAC + GATT + 5 packets, Auto-Disconnect"]
+    Found -->|"Both Bridges Found (VeloSparkP + VeloSparkS)"| YieldBoth["Yield ~2s if VeloSpark also visible so Bridges claim console slots"]
+    YieldBoth --> CheckBoth["Connect to VeloSparkP and VeloSparkS (1 of 2 slots each), verify Public MAC + GATT + 5 packets, Auto-Disconnect"]
+    Found -->|"1 Bridge Found (+ optional VeloSpark)"| YieldOne["Yield ~2s if VeloSpark also visible so Bridge claims its console slot"]
+    YieldOne --> CheckOne["Connect to that Bridge (and VeloSpark if visible), verify GATT + 5 packets each, Auto-Disconnect"]
     Found -->|"Only VeloSpark (Console) Found"| CheckSvc["Connect to VeloSpark (1 of 2 slots), verify RPA + 0x1818 + 5 packets, Auto-Disconnect"]
     Found -->|"Neither Found"| Guide["Print checklist (Console awake & Bluetooth ON? Service running? Bridge USB powered?)"]
 ```
