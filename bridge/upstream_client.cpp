@@ -25,6 +25,7 @@ volatile bool g_upstreamDisconnected = false;
 volatile bool g_hasDisconnectLog = false;
 volatile int g_disconnectReason = 0;
 volatile bool g_suppressDisconnectLog = false;
+volatile bool g_disconnectPending = false;
 
 NimBLEClient* g_client = nullptr;
 NimBLEScan* g_scan = nullptr;
@@ -100,6 +101,7 @@ class UpstreamClientCallbacks : public NimBLEClientCallbacks {
         g_upstreamDisconnected = false;
         g_hasDisconnectLog = false;
         g_suppressDisconnectLog = false;
+        g_disconnectPending = false;
         portEXIT_CRITICAL(&g_stateMux);
     }
 
@@ -107,6 +109,7 @@ class UpstreamClientCallbacks : public NimBLEClientCallbacks {
         // Defer Serial logging to loopTask to keep NimBLE host task callback heap-free and non-blocking
         portENTER_CRITICAL(&g_stateMux);
         g_upstreamDisconnected = true;
+        g_disconnectPending = false;
         if (!g_suppressDisconnectLog) {
             g_disconnectReason = reason;
             g_hasDisconnectLog = true;
@@ -175,6 +178,7 @@ void UpstreamClient::disconnectClientQuietly() {
     if (g_client != nullptr && g_client->isConnected()) {
         portENTER_CRITICAL(&g_stateMux);
         g_suppressDisconnectLog = true;
+        g_disconnectPending = true;
         portEXIT_CRITICAL(&g_stateMux);
         g_client->disconnect();
     }
@@ -193,6 +197,11 @@ bool UpstreamClient::connectAndSubscribe() {
 
     Serial.printf("[INFO] Connecting to %s (%s)\n", CONSOLE_DEVICE_NAME, addr.toString().c_str());
 
+    bool disconnectPending = false;
+    portENTER_CRITICAL(&g_stateMux);
+    disconnectPending = g_disconnectPending;
+    portEXIT_CRITICAL(&g_stateMux);
+
     if (g_client == nullptr) {
         g_client = NimBLEDevice::createClient();
         if (g_client == nullptr) {
@@ -207,10 +216,13 @@ bool UpstreamClient::connectAndSubscribe() {
             UPSTREAM_SUPERVISION_TIMEOUT
         );
         g_client->setConnectTimeout(UPSTREAM_CONNECT_TIMEOUT_MS);
-    } else if (g_client->isConnected()) {
-        // Recreate client rather than racing an async disconnect with an immediate connect()
+    } else if (g_client->isConnected() || disconnectPending) {
+        // Recreate client rather than racing a CONNECTED/DISCONNECTING link with an immediate connect()
         NimBLEDevice::deleteClient(g_client);
         g_client = nullptr;
+        portENTER_CRITICAL(&g_stateMux);
+        g_disconnectPending = false;
+        portEXIT_CRITICAL(&g_stateMux);
         return false;
     }
 
@@ -301,6 +313,9 @@ void UpstreamClient::scheduleBackoff(const char* reason, bool countFailure) {
         if ((consecutiveFails_ % MAX_CONSECUTIVE_CONNECT_FAILS) == 0 && g_client != nullptr) {
             NimBLEDevice::deleteClient(g_client);
             g_client = nullptr;
+            portENTER_CRITICAL(&g_stateMux);
+            g_disconnectPending = false;
+            portEXIT_CRITICAL(&g_stateMux);
         }
     } else {
         Serial.printf(

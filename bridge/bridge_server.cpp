@@ -24,6 +24,7 @@ uint8_t g_lastCpsPacket[CPS_MEASUREMENT_LEN] = {
 };
 #else
 NimBLECharacteristic* g_cscMeasChar = nullptr;
+NimBLECharacteristic* g_scControlPointChar = nullptr;
 uint8_t g_lastCscPacket[CSC_MEASUREMENT_LEN] = {
     CSC_EXPECTED_FLAGS, // Flags: 0x03 (Wheel Rev + Crank Rev present)
     0x00, 0x00, 0x00, 0x00, // Cumulative Wheel Revolutions
@@ -36,6 +37,16 @@ uint32_t g_prevWheelRevs = 0;
 uint16_t g_prevWheelTime2048 = 0;
 uint32_t g_wheelTime2048Unwrapped = 0;
 uint32_t g_lastWheelSampleMs = 0;
+
+struct ScControlPointIndication {
+    uint8_t reqOpcode = 0;
+    uint16_t connHandle = 0;
+};
+
+inline constexpr size_t SC_IND_QUEUE_CAPACITY = 4;
+ScControlPointIndication g_scIndQueue[SC_IND_QUEUE_CAPACITY];
+size_t g_scIndHead = 0;
+size_t g_scIndCount = 0;
 #endif
 std::atomic<bool> g_advDirty{false};
 uint32_t g_lastAdvCheckMs = 0;
@@ -191,17 +202,52 @@ class DownstreamServerCallbacks : public NimBLEServerCallbacks {
 DownstreamServerCallbacks g_serverCallbacks;
 
 #if VELOSPARK_BRIDGE_PROFILE == VELOSPARK_BRIDGE_PROFILE_CSC
+void pushScIndication(uint8_t reqOpcode, uint16_t connHandle) {
+    portENTER_CRITICAL(&g_eventMux);
+    const size_t tail = (g_scIndHead + g_scIndCount) % SC_IND_QUEUE_CAPACITY;
+    g_scIndQueue[tail] = ScControlPointIndication{reqOpcode, connHandle};
+    if (g_scIndCount < SC_IND_QUEUE_CAPACITY) {
+        g_scIndCount++;
+    } else {
+        g_scIndHead = (g_scIndHead + 1) % SC_IND_QUEUE_CAPACITY;
+    }
+    portEXIT_CRITICAL(&g_eventMux);
+}
+
+void drainScControlPointIndications() {
+    if (g_scControlPointChar == nullptr) {
+        return;
+    }
+    while (true) {
+        ScControlPointIndication ind;
+        bool hasInd = false;
+        portENTER_CRITICAL(&g_eventMux);
+        if (g_scIndCount > 0) {
+            ind = g_scIndQueue[g_scIndHead];
+            g_scIndHead = (g_scIndHead + 1) % SC_IND_QUEUE_CAPACITY;
+            g_scIndCount--;
+            hasInd = true;
+        }
+        portEXIT_CRITICAL(&g_eventMux);
+
+        if (!hasInd) {
+            break;
+        }
+
+        uint8_t resp[3] = {0x10, ind.reqOpcode, 0x02}; // Response Code, Req Op Code, Op Code Not Supported
+        g_scControlPointChar->setValue(resp, sizeof(resp));
+        g_scControlPointChar->indicate(ind.connHandle);
+    }
+}
+
 class ScControlPointCallbacks : public NimBLECharacteristicCallbacks {
     void onWrite(NimBLECharacteristic* pCharacteristic, NimBLEConnInfo& connInfo) override {
-        // Keep NimBLE host task callback heap-free and Serial-free.
+        // Defer ATT Indication to loopTask so NimBLE sends ATT Write Response (0x13) first.
         const NimBLEAttValue val = pCharacteristic->getValue();
         if (val.size() < 1) {
             return;
         }
-        const uint8_t reqOpcode = val.data()[0];
-        uint8_t resp[3] = {0x10, reqOpcode, 0x02}; // Response Code, Req Op Code, Op Code Not Supported
-        pCharacteristic->setValue(resp, sizeof(resp));
-        pCharacteristic->indicate(connInfo.getConnHandle());
+        pushScIndication(val.data()[0], connInfo.getConnHandle());
     }
 };
 
@@ -220,7 +266,7 @@ void encodeCscFromCps(const uint8_t* cpsData, uint8_t* outCsc) {
     const uint16_t rawWheelTime2048 = static_cast<uint16_t>(cpsData[8]) |
                                       (static_cast<uint16_t>(cpsData[9]) << 8);
     const uint32_t nowMs = millis();
-    if (!g_hasWheelTimeInit) {
+    if (!g_hasWheelTimeInit || wheelRevs < g_prevWheelRevs) {
         g_prevWheelRevs = wheelRevs;
         g_prevWheelTime2048 = rawWheelTime2048;
         g_wheelTime2048Unwrapped = rawWheelTime2048;
@@ -230,9 +276,9 @@ void encodeCscFromCps(const uint8_t* cpsData, uint8_t* outCsc) {
         const uint16_t delta16 = static_cast<uint16_t>(rawWheelTime2048 - g_prevWheelTime2048);
         const bool wheelMoved = (wheelRevs != g_prevWheelRevs) || (delta16 != 0);
         uint32_t fullDelta = delta16;
-        // Gate at half the 32.0 s wrap period so upstream BLE latency jitter near 32.0 s never misses an epoch.
-        if (wheelMoved && hasElapsedMs(nowMs, g_lastWheelSampleMs, 16000)) {
-            const uint32_t elapsedMs = nowMs - g_lastWheelSampleMs;
+        // Gate at half the 32.0 s wrap period using unsigned elapsedMs (valid up to full 49.7-day uint32 range).
+        const uint32_t elapsedMs = nowMs - g_lastWheelSampleMs;
+        if (wheelMoved && elapsedMs >= 16000U) {
             const uint64_t approxTicks = (static_cast<uint64_t>(elapsedMs) * 2048ULL) / 1000ULL;
             if (approxTicks > delta16) {
                 const uint32_t epochs = static_cast<uint32_t>((approxTicks - delta16 + 32768ULL) / 65536ULL);
@@ -329,12 +375,12 @@ bool BridgeServer::begin() {
         NimBLEUUID(UUID_SENSOR_LOCATION),
         NIMBLE_PROPERTY::READ
     );
-    NimBLECharacteristic* scControlPointChar = cscService->createCharacteristic(
+    g_scControlPointChar = cscService->createCharacteristic(
         NimBLEUUID(UUID_SC_CONTROL_POINT),
         NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::INDICATE
     );
     if (g_cscMeasChar == nullptr || cscFeatureChar == nullptr ||
-        sensorLocChar == nullptr || scControlPointChar == nullptr) {
+        sensorLocChar == nullptr || g_scControlPointChar == nullptr) {
         Serial.println("[ERROR] Failed to allocate 0x1816 characteristics");
         return false;
     }
@@ -349,7 +395,7 @@ bool BridgeServer::begin() {
     uint8_t sensorLoc = SENSOR_LOCATION_LEFT_CRANK;
     sensorLocChar->setValue(&sensorLoc, 1);
 
-    scControlPointChar->setCallbacks(&g_scControlPointCallbacks);
+    g_scControlPointChar->setCallbacks(&g_scControlPointCallbacks);
 
     if (!cscService->start()) {
         Serial.println("[ERROR] Failed to start 0x1816 Cycling Speed and Cadence Service");
@@ -457,6 +503,9 @@ void BridgeServer::ensureAdvertising() {
         return;
     }
     drainDownstreamEvents();
+#if VELOSPARK_BRIDGE_PROFILE == VELOSPARK_BRIDGE_PROFILE_CSC
+    drainScControlPointIndications();
+#endif
     const uint32_t now = millis();
     if (g_advDirty.exchange(false, std::memory_order_acq_rel) ||
         hasElapsedMs(now, g_lastAdvCheckMs, ADV_CHECK_INTERVAL_MS)) {
@@ -498,8 +547,11 @@ void BridgeServer::clearInstantaneousPower() {
     g_lastCpsPacket[3] = 0x00;
     g_cpsMeasChar->setValue(g_lastCpsPacket, CPS_MEASUREMENT_LEN);
 #else
-    // Reset wheel-time unwrapping state on upstream disconnect/stale timeout so reconnect resyncs cleanly.
-    g_hasWheelTimeInit = false;
+    // Preserve 32 s epoch parity across brief upstream reconnects while a downstream watch is still connected;
+    // only reset unwrapping state when no downstream clients remain (console reboots also reset on wheelRevs < prev).
+    if (connectedCount() == 0) {
+        g_hasWheelTimeInit = false;
+    }
 #endif
 }
 
