@@ -14,18 +14,18 @@ namespace {
 // Shared synchronization between NimBLE host callbacks and main loop()
 portMUX_TYPE g_packetMux = portMUX_INITIALIZER_UNLOCKED;
 uint8_t g_pendingPacket[CPS_MEASUREMENT_LEN] = {0};
-volatile bool g_hasPendingPacket = false;
-volatile uint32_t g_lastPacketMs = 0;
+bool g_hasPendingPacket = false;
+uint32_t g_lastPacketMs = 0;
 
 portMUX_TYPE g_stateMux = portMUX_INITIALIZER_UNLOCKED;
 NimBLEAddress g_targetAddress;
-volatile bool g_targetFound = false;
-volatile bool g_scanEnded = false;
-volatile bool g_upstreamDisconnected = false;
-volatile bool g_hasDisconnectLog = false;
-volatile int g_disconnectReason = 0;
-volatile bool g_suppressDisconnectLog = false;
-volatile bool g_disconnectPending = false;
+bool g_targetFound = false;
+bool g_scanEnded = false;
+bool g_upstreamDisconnected = false;
+bool g_hasDisconnectLog = false;
+int g_disconnectReason = 0;
+bool g_suppressDisconnectLog = false;
+bool g_disconnectPending = false;
 
 NimBLEClient* g_client = nullptr;
 NimBLEScan* g_scan = nullptr;
@@ -127,6 +127,12 @@ class UpstreamClientCallbacks : public NimBLEClientCallbacks {
 UpstreamScanCallbacks g_scanCallbacks;
 UpstreamClientCallbacks g_clientCallbacks;
 
+void resetWatchdogIfActive() {
+    if (esp_task_wdt_status(nullptr) == ESP_OK) {
+        esp_task_wdt_reset();
+    }
+}
+
 } // namespace
 
 UpstreamClient::UpstreamClient(BridgeServer& server)
@@ -134,6 +140,10 @@ UpstreamClient::UpstreamClient(BridgeServer& server)
 
 void UpstreamClient::begin() {
     g_scan = NimBLEDevice::getScan();
+    if (g_scan == nullptr) {
+        scheduleBackoff("scanner unavailable");
+        return;
+    }
     g_scan->setScanCallbacks(&g_scanCallbacks, false);
     g_scan->setActiveScan(true);
     g_scan->setInterval(SCAN_INTERVAL_MS);
@@ -189,8 +199,11 @@ void UpstreamClient::disconnectClientQuietly() {
             shouldDisconnect = true;
         }
         portEXIT_CRITICAL(&g_stateMux);
-        if (shouldDisconnect) {
-            g_client->disconnect();
+        if (shouldDisconnect && !g_client->disconnect()) {
+            portENTER_CRITICAL(&g_stateMux);
+            g_disconnectPending = false;
+            g_suppressDisconnectLog = false;
+            portEXIT_CRITICAL(&g_stateMux);
         }
     }
 }
@@ -248,14 +261,14 @@ bool UpstreamClient::connectAndSubscribe() {
 
     // Synchronous connect/discovery avoids NimBLE async-connect callback races;
     // WDT is fed and downstream advertising synced between steps (WDT 45 s > 30 s ATT timeout).
-    esp_task_wdt_reset();
+    resetWatchdogIfActive();
     server_.ensureAdvertising();
     if (!g_client->connect(addr)) {
         Serial.printf("[WARN] Connect failed to %s\n", addr.toString().c_str());
         return false;
     }
 
-    esp_task_wdt_reset();
+    resetWatchdogIfActive();
     server_.ensureAdvertising();
     NimBLERemoteService* cpsSvc = g_client->getService(kCpsServiceUuid);
     if (cpsSvc == nullptr) {
@@ -264,7 +277,7 @@ bool UpstreamClient::connectAndSubscribe() {
         return false;
     }
 
-    esp_task_wdt_reset();
+    resetWatchdogIfActive();
     server_.ensureAdvertising();
     NimBLERemoteCharacteristic* measChar = cpsSvc->getCharacteristic(kCpsMeasurementUuid);
     if (measChar == nullptr || !measChar->canNotify()) {
@@ -280,7 +293,7 @@ bool UpstreamClient::connectAndSubscribe() {
     g_lastPacketMs = preSubMs;
     portEXIT_CRITICAL(&g_packetMux);
 
-    esp_task_wdt_reset();
+    resetWatchdogIfActive();
     server_.ensureAdvertising();
     if (!measChar->subscribe(true, onUpstreamNotify, true)) {
         Serial.println("[WARN] Failed to subscribe to 0x2A63 CCCD");
@@ -407,6 +420,9 @@ void UpstreamClient::tick() {
                     scheduleBackoff("connect/subscribe failed");
                 }
             } else if (scanEnded || hasElapsedMs(now, stateEnteredMs_, SCAN_WINDOW_MS + 1000)) {
+                if (g_scan != nullptr && g_scan->isScanning()) {
+                    g_scan->stop();
+                }
                 scheduleBackoff("VeloSpark not found", false);
             }
             break;

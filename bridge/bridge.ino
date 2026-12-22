@@ -31,18 +31,12 @@ void initWatchdog() {
         Serial.printf("[WARN] Task WDT init/reconfigure failed (err=%d)\n", static_cast<int>(err));
         return;
     }
-    if (esp_task_wdt_status(nullptr) == ESP_ERR_NOT_FOUND) {
-        if (esp_task_wdt_add(nullptr) != ESP_OK) {
-            Serial.println("[WARN] Failed to subscribe loopTask to Task WDT");
-            return;
-        }
-    }
-    g_wdtActive = true;
 #else
     if (esp_task_wdt_init(velospark::WDT_TIMEOUT_MS / 1000, true) != ESP_OK) {
         Serial.println("[WARN] Task WDT init failed");
         return;
     }
+#endif
     if (esp_task_wdt_status(nullptr) == ESP_ERR_NOT_FOUND) {
         if (esp_task_wdt_add(nullptr) != ESP_OK) {
             Serial.println("[WARN] Failed to subscribe loopTask to Task WDT");
@@ -50,7 +44,6 @@ void initWatchdog() {
         }
     }
     g_wdtActive = true;
-#endif
 }
 
 } // namespace

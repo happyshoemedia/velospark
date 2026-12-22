@@ -46,19 +46,28 @@ EXTRA_FLAGS="compiler.cpp.extra_flags=-DVELOSPARK_BRIDGE_PROFILE=${PROFILE_VALUE
 echo "Building VeloSpark Bridge profile: ${MODE} (VELOSPARK_BRIDGE_PROFILE=${PROFILE_VALUE})"
 
 # Initial compile downloads profile-pinned NimBLE-Arduino (2.5.2) before failing the #error guard if unpatched.
-if ! arduino-cli compile --profile esp32s3 --build-property "$EXTRA_FLAGS" .; then
+compile_exit=0
+arduino-cli compile --profile esp32s3 --build-property "$EXTRA_FLAGS" . || compile_exit=$?
+if [[ "$compile_exit" -ne 0 ]]; then
+    found=0
     patched=0
     for cfg in \
         "$HOME/.arduino15/internal/NimBLE-Arduino_2.5.2_"*/NimBLE-Arduino/src/nimconfig.h \
         "$HOME/Library/Arduino15/internal/NimBLE-Arduino_2.5.2_"*/NimBLE-Arduino/src/nimconfig.h; do
         if [[ -f "$cfg" ]]; then
-            perl -0777 -pi -e 's/#ifndef CONFIG_BT_NIMBLE_MAX_CONNECTIONS\r?\n#define CONFIG_BT_NIMBLE_MAX_CONNECTIONS 3\r?\n#endif/#undef CONFIG_BT_NIMBLE_MAX_CONNECTIONS\n#define CONFIG_BT_NIMBLE_MAX_CONNECTIONS 8/g; s/#ifndef CONFIG_NIMBLE_MAX_CONNECTIONS\r?\n#define CONFIG_NIMBLE_MAX_CONNECTIONS CONFIG_BT_NIMBLE_MAX_CONNECTIONS\r?\n#endif/#undef CONFIG_NIMBLE_MAX_CONNECTIONS\n#define CONFIG_NIMBLE_MAX_CONNECTIONS CONFIG_BT_NIMBLE_MAX_CONNECTIONS/g' "$cfg"
-            patched=1
+            found=1
+            if grep -q '#define CONFIG_BT_NIMBLE_MAX_CONNECTIONS 3' "$cfg"; then
+                perl -0777 -pi -e 's/#ifndef CONFIG_BT_NIMBLE_MAX_CONNECTIONS\r?\n#define CONFIG_BT_NIMBLE_MAX_CONNECTIONS 3\r?\n#endif/#undef CONFIG_BT_NIMBLE_MAX_CONNECTIONS\n#define CONFIG_BT_NIMBLE_MAX_CONNECTIONS 8/g; s/#ifndef CONFIG_NIMBLE_MAX_CONNECTIONS\r?\n#define CONFIG_NIMBLE_MAX_CONNECTIONS CONFIG_BT_NIMBLE_MAX_CONNECTIONS\r?\n#endif/#undef CONFIG_NIMBLE_MAX_CONNECTIONS\n#define CONFIG_NIMBLE_MAX_CONNECTIONS CONFIG_BT_NIMBLE_MAX_CONNECTIONS/g' "$cfg"
+                patched=1
+            fi
         fi
     done
-    if [[ "$patched" -eq 0 ]]; then
+    if [[ "$found" -eq 0 ]]; then
         echo "Error: Could not find NimBLE-Arduino 2.5.2 nimconfig.h to patch." >&2
         exit 1
+    fi
+    if [[ "$patched" -eq 0 ]]; then
+        exit "$compile_exit"
     fi
     arduino-cli compile --profile esp32s3 --build-property "$EXTRA_FLAGS" .
 fi

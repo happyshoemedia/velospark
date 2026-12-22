@@ -171,6 +171,7 @@ void syncAdvertisingState() {
         }
     } else {
         g_advStartFailCount = 0;
+        g_advWarned = false;
         if (adv->isAdvertising()) {
             adv->stop();
         }
@@ -402,7 +403,7 @@ bool BridgeServer::begin() {
     }
 #endif
 
-    // 2. Battery Service (0x180F) — required for Garmin watch compatibility
+    // 2. Battery Service (0x180F) — required for sports watch compatibility
     NimBLEService* batService = g_server->createService(NimBLEUUID(UUID_BATTERY_SERVICE));
     if (batService == nullptr) {
         Serial.println("[ERROR] Failed to allocate 0x180F service");
@@ -423,7 +424,7 @@ bool BridgeServer::begin() {
         return false;
     }
 
-    // 3. Device Information Service (0x180A) — required for Garmin watch compatibility
+    // 3. Device Information Service (0x180A) — required for sports watch compatibility
     NimBLEService* disService = g_server->createService(NimBLEUUID(UUID_DEVICE_INFO_SERVICE));
     if (disService == nullptr) {
         Serial.println("[ERROR] Failed to allocate 0x180A service");

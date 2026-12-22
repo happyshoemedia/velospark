@@ -3,8 +3,6 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace velospark {
-
 // Compile-time bridge profile selection (1 = CPS VeloSparkP, 2 = CSC VeloSparkS)
 #define VELOSPARK_BRIDGE_PROFILE_CPS 1
 #define VELOSPARK_BRIDGE_PROFILE_CSC 2
@@ -17,6 +15,8 @@ namespace velospark {
     VELOSPARK_BRIDGE_PROFILE != VELOSPARK_BRIDGE_PROFILE_CSC
 #error "VELOSPARK_BRIDGE_PROFILE must be VELOSPARK_BRIDGE_PROFILE_CPS (1) or VELOSPARK_BRIDGE_PROFILE_CSC (2)"
 #endif
+
+namespace velospark {
 
 // Advertised BLE names
 #if VELOSPARK_BRIDGE_PROFILE == VELOSPARK_BRIDGE_PROFILE_CPS
@@ -76,8 +76,8 @@ inline constexpr uint8_t MAX_DOWNSTREAM_CLIENTS = 2; // Watch + secondary cyclin
 inline constexpr uint32_t WDT_TIMEOUT_MS = 45000;
 
 inline constexpr uint32_t SCAN_WINDOW_MS = 5000;
-inline constexpr uint32_t SCAN_INTERVAL_MS = 100;
-inline constexpr uint32_t SCAN_ACTIVE_WINDOW_MS = 40;
+inline constexpr uint16_t SCAN_INTERVAL_MS = 100;
+inline constexpr uint16_t SCAN_ACTIVE_WINDOW_MS = 40;
 
 inline constexpr uint16_t UPSTREAM_CONN_MIN_ITVL = 24;       // 30.0 ms (1.25 ms units)
 inline constexpr uint16_t UPSTREAM_CONN_MAX_ITVL = 48;       // 60.0 ms (1.25 ms units)
