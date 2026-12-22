@@ -14,6 +14,9 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
+    <!-- Opt-in Full-Screen Blackout Ride Metrics Overlay (granted via appops) -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
     <!-- Peloton Sensor IPC Permission -->
     <uses-permission android:name="onepeloton.permission.ACCESS_SENSOR_SERVICE" />
 

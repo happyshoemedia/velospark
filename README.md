@@ -8,6 +8,7 @@
 > * **Original Bike (`PLTN-RB1VO` / `PLTN-RB1VQ`) on `AffernetService <= 3.4.1`:** Unchanged — uses `IV1Interface` (`V1_CALLBACK`) and works alongside the stock Peloton® app.
 > * **Original Bike (`PLTN-RB1VO` / `PLTN-RB1VQ`) on `AffernetService 3.6.2+`:** `VeloSpark Service` automatically falls back to **`V1_SENSORDATA`** (`com.peloton.service.SensorData` Messenger polling with a passive `AffernetService` binding), verified live on `PLTN-RB1VO` with `AffernetService 3.6.2`. **Trade-off:** Because only one reader can own the bike's serial port (`/dev/ttyO0`) at a time, you cannot run stock Peloton® rides simultaneously in `V1_SENSORDATA` mode — keep the console on the home screen (or another app) while your watch/app receives live Power, Cadence, Speed, and Distance.
 > * **Bike+ (`PLTN-TTR01` / `titan`):** Unchanged on `AffernetService <= 3.4.1` (`IBikeInterface`, untested on hardware), but **broken on `AffernetService 3.6.2+`** because Bike+ does not have `com.peloton.service.SensorData` (its controller is USB-C `317e:a005`).
+> * **Optional Blackout Ride Display (All Supported Protocols):** To show clean on-screen metrics without Peloton® promo clutter, grant `SYSTEM_ALERT_WINDOW` (`adb shell appops set com.happyshoemedia.velospark SYSTEM_ALERT_WINDOW allow`). It auto-appears when you pedal, shows Time (auto-paused at `0 RPM`), Cadence, Power, Resistance (`--` on `V1_CALLBACK`/`V2_POLLING`), Speed, Distance, and Total Output (`kJ`) with a 2-layout toggle (`LAYOUT`), `RESET`, and collapsible `HIDE` pill (`TIME | RPM | W | %`), and auto-hides after 30 seconds at `0 RPM`. Skip the `appops` grant to keep `VeloSpark Service` 100% headless.
 
 **VeloSpark** is a weekend open-source project we built to stream live indoor cycling metrics (Power, Cadence, Speed, and Distance) from a compatible Peloton® Bike console to Garmin® sports watches and cycling apps over standard Bluetooth Low Energy (Cycling Power `0x1818` and/or Cycling Speed & Cadence `0x1816`), with no companion app, cloud subscription, or daily IP setup.
 
@@ -29,7 +30,7 @@ Because Android 11 prevents sideloaded apps from advertising a static Public MAC
 
 | Bike Frame | Console & Firmware | BLE Bridge | Watch / Receiver | Verified Release | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Peloton® Bike (Gen 1)** | `PLTN-RB1VO` (Android 11, Build `RO.260930.C`, OS `11.40.3003`, FW `00_T12`, `AffernetService` `3.4.1` & `3.6.2` via `SensorData` `2.8.3618`) | **M5Stack® M5StickS3 / M5Stack® AtomS3 Lite** (ESP32-S3) | **Garmin® Epix™ Pro (Gen 2)** (FW `28.08`) | `v0.3.0` + `V1_SENSORDATA` | Verified on `AffernetService` `3.4.1` (`V1_CALLBACK`) and `3.6.2` (`V1_SENSORDATA` fallback). On the Epix Pro Gen 2, CPS (`VeloSparkP`) reads Power + Cadence only; CSC (`VeloSparkS`) reads Speed + Cadence (set Wheel Size to `2096 mm` on the watch for Distance); when both are paired, the watch reads Power from `VeloSparkP` and Speed/Distance/Cadence from `VeloSparkS`. |
+| **Peloton® Bike (Gen 1)** | `PLTN-RB1VO` (Android 11, Build `RO.260930.C`, OS `11.40.3003`, FW `00_T12`, `AffernetService` `3.4.1` & `3.6.2` via `SensorData` `2.8.3618`) | **M5Stack® M5StickS3 / M5Stack® AtomS3 Lite** (ESP32-S3) | **Garmin® Epix™ Pro (Gen 2)** (FW `28.08`) | `v0.3.0` + `V1_SENSORDATA` | Verified on `AffernetService` `3.4.1` (`V1_CALLBACK`) and `3.6.2` (`V1_SENSORDATA` fallback + blackout ride display). On the Epix Pro Gen 2, CPS (`VeloSparkP`) reads Power + Cadence only; CSC (`VeloSparkS`) reads Speed + Cadence (set Wheel Size to `2096 mm` on the watch for Distance); when both are paired, the watch reads Power from `VeloSparkP` and Speed/Distance/Cadence from `VeloSparkS`. |
 
 While we built this for a Garmin® watch setup, `VeloSpark` implements standard Bluetooth SIG Cycling Power (`0x1818`), Cycling Speed & Cadence (`0x1816`), Battery (`0x180F`), and Device Information (`0x180A`) over static Public MACs. Any sports watch, bike computer, or cycling app that accepts standard BLE Cycling Power or Speed/Cadence sensors should work, and up to 2 clients can connect to each bridge at the same time.
 
@@ -131,6 +132,11 @@ Once installed, jump straight to **[Step 3: Flash & Power On `VeloSpark Bridge`]
      ```bash
      adb shell dumpsys deviceidle whitelist +com.happyshoemedia.velospark
      ```
+   * **Optional — Enable Full-Screen Blackout Ride Display**:
+     ```bash
+     adb shell appops set com.happyshoemedia.velospark SYSTEM_ALERT_WINDOW allow
+     ```
+     *(Skip this step if you want `VeloSpark Service` to stay 100% headless.)*
    * **Verify Service Health (Recommended)**:
      ```bash
      adb shell pidof com.happyshoemedia.velospark

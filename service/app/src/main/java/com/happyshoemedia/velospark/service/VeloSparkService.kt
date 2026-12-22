@@ -9,15 +9,22 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
 import com.happyshoemedia.velospark.R
+import com.happyshoemedia.velospark.ble.PowerSpeedModel
 import com.happyshoemedia.velospark.ble.VeloSparkBleServer
+import com.happyshoemedia.velospark.ui.RideOverlayController
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import timber.log.Timber
 
@@ -55,6 +62,9 @@ class VeloSparkService : LifecycleService() {
     private var bleServer: VeloSparkBleServer? = null
     @Volatile
     private var sensorClient: BikeSensorClient? = null
+    @Volatile
+    private var overlayController: RideOverlayController? = null
+    private var overlayJob: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var isStarted = false
 
@@ -124,9 +134,77 @@ class VeloSparkService : LifecycleService() {
         }
         startSensorClient()
         startBlePeripheral()
+        startRideOverlayLoop()
 
         if (newlyStarted) {
             Timber.i("VeloSparkService started")
+        }
+    }
+
+    private fun startRideOverlayLoop() {
+        val controller = overlayController ?: RideOverlayController(applicationContext).also {
+            overlayController = it
+        }
+        if (overlayJob?.isActive == true) return
+        overlayJob = daemonScope.launch {
+            val sample = BikeSensorClient.TelemetrySample()
+            var lastOverlayEnabled = false
+            var cachedCanDrawOverlays = false
+            var lastPermissionCheckMs = Long.MIN_VALUE
+            var lastTickMs = SystemClock.elapsedRealtime()
+            var nextTickMs = lastTickMs
+            while (isActive) {
+                val nowMs = SystemClock.elapsedRealtime()
+                if (lastPermissionCheckMs == Long.MIN_VALUE || nowMs - lastPermissionCheckMs >= 5000L) {
+                    cachedCanDrawOverlays = controller.canDrawOverlays()
+                    lastPermissionCheckMs = nowMs
+                }
+
+                val client = sensorClient
+                val overlayEnabled = client != null && cachedCanDrawOverlays
+                val transitioned = overlayEnabled != lastOverlayEnabled
+                if (transitioned) {
+                    lastOverlayEnabled = overlayEnabled
+                    syncClientActivityState()
+                }
+                if (overlayEnabled) {
+                    client?.readCurrentTelemetry(sample)
+                    val pedaling = sample.rpm > 0.0 || sample.watts > 0
+                    if (pedaling || controller.isShowing || transitioned) {
+                        val deltaSeconds = ((nowMs - lastTickMs) / 1000.0).coerceAtLeast(0.0)
+                        lastTickMs = nowMs
+                        val speedMph = PowerSpeedModel.powerToSpeedMph(sample.watts.toDouble())
+                        controller.onTelemetryTick(
+                            enabled = true,
+                            watts = sample.watts,
+                            rpm = sample.rpm,
+                            resistance = sample.resistance,
+                            speedMph = speedMph,
+                            deltaSeconds = deltaSeconds
+                        )
+                    }
+                    nextTickMs += 1000L
+                    val afterMs = SystemClock.elapsedRealtime()
+                    if (nextTickMs < afterMs) {
+                        nextTickMs = afterMs + 1000L
+                    }
+                    delay((nextTickMs - afterMs).coerceAtLeast(1L))
+                } else {
+                    if (transitioned) {
+                        controller.onTelemetryTick(
+                            enabled = false,
+                            watts = 0,
+                            rpm = 0.0,
+                            resistance = -1,
+                            speedMph = 0.0,
+                            deltaSeconds = 0.0
+                        )
+                    }
+                    delay(5000L)
+                    nextTickMs = SystemClock.elapsedRealtime()
+                    lastTickMs = nextTickMs
+                }
+            }
         }
     }
 
@@ -162,18 +240,24 @@ class VeloSparkService : LifecycleService() {
     }
 
     private fun syncClientActivityState() {
+        val canDrawOverlays = overlayController?.canDrawOverlays() == true
         val client: BikeSensorClient?
         val activeClients: Boolean
+        val overlayNeedsPolling: Boolean
         synchronized(wakeLockLock) {
             client = sensorClient
             activeClients = isStarted && (bleServer?.hasActiveClients() == true)
+            overlayNeedsPolling = isStarted && canDrawOverlays
             if (activeClients) {
                 acquireWakeLockLocked()
             } else {
                 releaseWakeLockLocked()
             }
         }
-        client?.setPollingActive(activeClients)
+        client?.setPollingActive(
+            active = activeClients || overlayNeedsPolling,
+            includeResistance = overlayNeedsPolling
+        )
     }
 
     @SuppressLint("WakelockTimeout")
@@ -214,14 +298,22 @@ class VeloSparkService : LifecycleService() {
     private fun teardownComponents() {
         val oldSensorClient: BikeSensorClient?
         val oldBleServer: VeloSparkBleServer?
+        val oldOverlay: RideOverlayController?
+        val oldOverlayJob: Job?
         synchronized(wakeLockLock) {
             isStarted = false
             oldSensorClient = sensorClient
             sensorClient = null
             oldBleServer = bleServer
             bleServer = null
+            oldOverlay = overlayController
+            overlayController = null
+            oldOverlayJob = overlayJob
+            overlayJob = null
             releaseWakeLockLocked()
         }
+        oldOverlayJob?.cancel()
+        oldOverlay?.stop()
         oldSensorClient?.stop()
         oldBleServer?.stop()
     }
