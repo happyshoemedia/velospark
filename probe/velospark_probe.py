@@ -1041,7 +1041,7 @@ async def _verify_live_packets(
             try:
                 raw = await asyncio.wait_for(queue.get(), timeout=wait_budget)
             except asyncio.TimeoutError:
-                if duration is not None and loop.time() < stream_deadline:
+                if duration is not None and wait_budget < remaining_stream:
                     stalled_mid_stream = True
                 break
 
