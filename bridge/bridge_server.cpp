@@ -235,8 +235,7 @@ void drainScControlPointIndications() {
         }
 
         uint8_t resp[3] = {0x10, ind.reqOpcode, 0x02}; // Response Code, Req Op Code, Op Code Not Supported
-        g_scControlPointChar->setValue(resp, sizeof(resp));
-        g_scControlPointChar->indicate(ind.connHandle);
+        g_scControlPointChar->indicate(resp, sizeof(resp), ind.connHandle);
     }
 }
 
