@@ -98,6 +98,8 @@ internal class RideOverlayController(
         mainHandler.post {
             if (isStopped) return@post
             if (!enabled) {
+                isMinimized = false
+                tracker.onOverlayDisabled()
                 hideAllOnMain()
                 return@post
             }

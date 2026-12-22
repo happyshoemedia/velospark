@@ -146,6 +146,45 @@ class RideSessionTrackerTest {
     }
 
     @Test
+    fun testResumeShortlyAfterAutoHideCreditsSingleSecond() {
+        val tracker = RideSessionTracker(autoHideIdleSeconds = 30.0, autoResetIdleSeconds = 300.0)
+
+        repeat(10) {
+            tracker.tick(watts = 200, rpm = 80.0, resistance = 40, speedMph = 21.3, deltaSeconds = 1.0)
+        }
+        repeat(30) {
+            tracker.tick(watts = 0, rpm = 0.0, resistance = 40, speedMph = 0.0, deltaSeconds = 1.0)
+        }
+        assertFalse(tracker.isOverlayVisible)
+
+        // Resume 4.0 s after auto-hide: should credit 1.0 s active, not 4.0 s
+        tracker.tick(watts = 150, rpm = 75.0, resistance = 35, speedMph = 18.0, deltaSeconds = 4.0)
+        assertTrue(tracker.isOverlayVisible)
+        assertEquals(11.0, tracker.elapsedSeconds, 1e-6)
+        assertEquals(2.15, tracker.totalOutputKj, 1e-6)
+    }
+
+    @Test
+    fun testOverlayDisabledClearsVisibilityAndSessionTotals() {
+        val tracker = RideSessionTracker(autoHideIdleSeconds = 30.0, autoResetIdleSeconds = 300.0)
+
+        repeat(10) {
+            tracker.tick(watts = 200, rpm = 80.0, resistance = 40, speedMph = 21.3, deltaSeconds = 1.0)
+        }
+        assertTrue(tracker.isOverlayVisible)
+
+        tracker.onOverlayDisabled()
+        assertFalse(tracker.isOverlayVisible)
+        assertFalse(tracker.hasRideStarted)
+        assertEquals(0.0, tracker.elapsedSeconds, 1e-6)
+        assertEquals(0.0, tracker.totalOutputKj, 1e-6)
+
+        // Idle tick after re-enabling does not pop up the overlay
+        tracker.tick(watts = 0, rpm = 0.0, resistance = -1, speedMph = 0.0, deltaSeconds = 0.0)
+        assertFalse(tracker.isOverlayVisible)
+    }
+
+    @Test
     fun testFormatElapsedTime() {
         assertEquals("00:00", RideSessionTracker.formatElapsedTime(0))
         assertEquals("05:09", RideSessionTracker.formatElapsedTime(309))

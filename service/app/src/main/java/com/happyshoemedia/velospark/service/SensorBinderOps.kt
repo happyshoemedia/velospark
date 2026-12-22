@@ -93,8 +93,10 @@ internal class AndroidSensorBinderOps(
         private const val CB_CALIBRATION = 3
     }
 
+    private val callbackStateLock = Any()
     @Volatile
     private var callbackListener: V1CallbackListener? = null
+    private var registeredV1Binder: IBinder? = null
 
     private val sensorDataSeq = AtomicLong(0L)
     private val sensorDataPending = ConcurrentHashMap<String, CompletableFuture<String?>>()
@@ -102,6 +104,7 @@ internal class AndroidSensorBinderOps(
     private var pipelineSeparateFields = false
 
     private val sensorDataThreadLock = Any()
+    private var sensorDataClosed = false
     private var sensorDataThread: HandlerThread? = null
     private var sensorDataReplyMessenger: Messenger? = null
     private var cachedRemoteBinder: IBinder? = null
@@ -109,6 +112,9 @@ internal class AndroidSensorBinderOps(
 
     private fun getOrCreateSensorDataMessenger(): Messenger {
         synchronized(sensorDataThreadLock) {
+            if (sensorDataClosed) {
+                throw CancellationException("SensorBinderOps closed")
+            }
             sensorDataReplyMessenger?.let { return it }
             val thread = HandlerThread("VeloSpark-SensorData").apply {
                 isDaemon = true
@@ -133,6 +139,7 @@ internal class AndroidSensorBinderOps(
 
     override fun close() {
         synchronized(sensorDataThreadLock) {
+            sensorDataClosed = true
             sensorDataReplyMessenger = null
             sensorDataThread?.quitSafely()
             sensorDataThread = null
@@ -222,12 +229,29 @@ internal class AndroidSensorBinderOps(
     }
 
     override fun registerV1Callback(binder: IBinder, listener: V1CallbackListener): Boolean {
-        callbackListener = listener
-        return transactCallback(binder, TX_REGISTER_CALLBACK, "registerCallback")
+        synchronized(callbackStateLock) {
+            callbackListener = listener
+            registeredV1Binder = binder
+        }
+        val ok = transactCallback(binder, TX_REGISTER_CALLBACK, "registerCallback")
+        if (!ok) {
+            synchronized(callbackStateLock) {
+                if (registeredV1Binder === binder) {
+                    callbackListener = null
+                    registeredV1Binder = null
+                }
+            }
+        }
+        return ok
     }
 
     override fun unregisterV1Callback(binder: IBinder): Boolean {
-        callbackListener = null
+        synchronized(callbackStateLock) {
+            if (registeredV1Binder === binder) {
+                callbackListener = null
+                registeredV1Binder = null
+            }
+        }
         return transactCallback(binder, TX_UNREGISTER_CALLBACK, "unregisterCallback")
     }
 
@@ -244,6 +268,9 @@ internal class AndroidSensorBinderOps(
     }
 
     override fun bindSensorDataService(connection: ServiceConnection): Boolean {
+        synchronized(sensorDataThreadLock) {
+            sensorDataClosed = false
+        }
         return context.bindService(sensorDataIntent(), connection, Context.BIND_AUTO_CREATE)
     }
 

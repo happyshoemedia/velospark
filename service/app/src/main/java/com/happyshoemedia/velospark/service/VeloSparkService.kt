@@ -251,25 +251,21 @@ class VeloSparkService : LifecycleService() {
 
     private fun syncClientActivityState(canDrawOverlaysOverride: Boolean? = null) {
         val canDraw = canDrawOverlaysOverride ?: canDrawOverlays()
-        val client: BikeSensorClient?
-        val activeClients: Boolean
-        val overlayNeedsPolling: Boolean
-        val overlayShowing: Boolean
         synchronized(wakeLockLock) {
-            client = sensorClient
-            activeClients = isStarted && (bleServer?.hasActiveClients() == true)
-            overlayNeedsPolling = isStarted && canDraw
-            overlayShowing = overlayNeedsPolling && (overlayController?.isShowing == true)
+            val client = sensorClient
+            val activeClients = isStarted && (bleServer?.hasActiveClients() == true)
+            val overlayNeedsPolling = isStarted && canDraw
+            val overlayShowing = overlayNeedsPolling && (overlayController?.isShowing == true)
             if (activeClients) {
                 acquireWakeLockLocked()
             } else {
                 releaseWakeLockLocked()
             }
+            client?.setPollingActive(
+                active = activeClients || overlayNeedsPolling,
+                includeResistance = overlayShowing
+            )
         }
-        client?.setPollingActive(
-            active = activeClients || overlayNeedsPolling,
-            includeResistance = overlayShowing
-        )
     }
 
     @SuppressLint("WakelockTimeout")

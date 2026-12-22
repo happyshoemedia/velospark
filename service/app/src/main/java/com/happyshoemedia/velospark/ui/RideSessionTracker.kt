@@ -109,7 +109,7 @@ internal class RideSessionTracker(
             if (hasRideStarted && effectiveIdleSeconds >= autoResetIdleSeconds) {
                 resetTotals()
             }
-            val activeDt = if (dt > MAX_ACTIVE_DELTA_SECONDS) 1.0 else dt
+            val activeDt = if (!isOverlayVisible || dt > MAX_ACTIVE_DELTA_SECONDS) 1.0 else dt
             hasRideStarted = true
             isOverlayVisible = true
             idleSeconds = 0.0
@@ -141,6 +141,13 @@ internal class RideSessionTracker(
         hasRideStarted = false
         idleSeconds = 0.0
         isOverlayVisible = true
+    }
+
+    fun onOverlayDisabled() {
+        resetTotals()
+        hasRideStarted = false
+        idleSeconds = 0.0
+        isOverlayVisible = false
     }
 
     private fun resetTotals() {

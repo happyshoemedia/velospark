@@ -270,7 +270,10 @@ class VeloSparkBleServer(
     private val advertiseCallback = object : AdvertiseCallback() {
         override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
             synchronized(stateLock) {
-                if (isStopped || gattServer == null) return
+                if (isStopped || gattServer == null || connectedDevices.size >= MAX_CONNECTED_CLIENTS) {
+                    stopAdvertisingLocked()
+                    return
+                }
                 isAdvertising = true
                 advertiseRetryJob?.cancel()
                 advertiseRetryJob = null
@@ -379,7 +382,7 @@ class VeloSparkBleServer(
                                     isAdvertising = false
                                     startAdvertisingLocked()
                                 }
-                            } else if (isAdvertising) {
+                            } else {
                                 stopAdvertisingLocked()
                             }
                         }
@@ -858,6 +861,7 @@ class VeloSparkBleServer(
         if (isStopped ||
             gattServer == null ||
             bluetoothAdapter?.isEnabled != true ||
+            connectedDevices.size >= MAX_CONNECTED_CLIENTS ||
             isAdvertising
         ) {
             return
