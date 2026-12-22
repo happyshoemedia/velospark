@@ -6,6 +6,7 @@ import android.provider.Settings
 
 enum class BikeProtocol {
     V1_CALLBACK,       // IV1Interface push callbacks
+    V1_SENSORDATA,     // Fallback Messenger polling via SensorData service on original Bike
     V2_POLLING,        // IBikeInterface 2.0 Hz client-gated polling
     DEFERRED_PLATFORM, // PLTN-TTR* waiting for Settings.Global["peloton_platform"] at boot
     UNSUPPORTED        // Non-Peloton brand, Tread/Tread+ (prism / PLTN-TC*), Row (caesar), aurora, or unknown

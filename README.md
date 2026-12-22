@@ -1,11 +1,13 @@
 # VeloSpark
 
-> [!WARNING]
-> **Status Update (December 21, 2026): Broken by Peloton® `AffernetService` `3.6.2` Update**
+> [!NOTE]
+> **AffernetService `3.6.2+` Compatibility Update (December 21, 2026)**
 >
-> As of **December 21, 2026**, Peloton® pushed an update to `com.onepeloton.affernetservice` (`3.6.2`, `versionCode 3006002`) that introduces a `ClientAuthorizer` signing-certificate check on Binder IPC callers (`Rejected Affernet caller ... signing certificate is not trusted`).
+> Peloton® updated `com.onepeloton.affernetservice` to `3.6.2` (`versionCode 3006002`) with a `ClientAuthorizer` signing-certificate check that blocks third-party Binder IPC callers.
 >
-> **Impact:** If your Peloton® console has received this update (`AffernetService` `3.6.2` or newer), **`VeloSpark Service` can no longer read telemetry from the bike and this project will not work.** There is currently no software fix or workaround in VeloSpark—the last verified working baseline was `AffernetService` `3.4.1`.
+> * **Original Bike (`PLTN-RB1VO` / `PLTN-RB1VQ`) on `AffernetService <= 3.4.1`:** Unchanged — uses `IV1Interface` (`V1_CALLBACK`) and works alongside the stock Peloton® app.
+> * **Original Bike (`PLTN-RB1VO` / `PLTN-RB1VQ`) on `AffernetService 3.6.2+`:** `VeloSpark Service` automatically falls back to **`V1_SENSORDATA`** (`com.peloton.service.SensorData` Messenger polling with a passive `AffernetService` binding), verified live on `PLTN-RB1VO` with `AffernetService 3.6.2`. **Trade-off:** Because only one reader can own the bike's serial port (`/dev/ttyO0`) at a time, you cannot run stock Peloton® rides simultaneously in `V1_SENSORDATA` mode — keep the console on the home screen (or another app) while your watch/app receives live Power, Cadence, Speed, and Distance.
+> * **Bike+ (`PLTN-TTR01` / `titan`):** Unchanged on `AffernetService <= 3.4.1` (`IBikeInterface`, untested on hardware), but **broken on `AffernetService 3.6.2+`** because Bike+ does not have `com.peloton.service.SensorData` (its controller is USB-C `317e:a005`).
 
 **VeloSpark** is a weekend open-source project we built to stream live indoor cycling metrics (Power, Cadence, Speed, and Distance) from a compatible Peloton® Bike console to Garmin® sports watches and cycling apps over standard Bluetooth Low Energy (Cycling Power `0x1818` and/or Cycling Speed & Cadence `0x1816`), with no companion app, cloud subscription, or daily IP setup.
 
@@ -27,7 +29,7 @@ Because Android 11 prevents sideloaded apps from advertising a static Public MAC
 
 | Bike Frame | Console & Firmware | BLE Bridge | Watch / Receiver | Verified Release | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Peloton® Bike (Gen 1)** | `PLTN-RB1VO` (Android 11, Build `RO.260930.C`, OS `11.40.3003`, FW `00_T12`, `AffernetService` `3.4.1`) | **M5Stack® M5StickS3 / M5Stack® AtomS3 Lite** (ESP32-S3) | **Garmin® Epix™ Pro (Gen 2)** (FW `28.08`) | `v0.3.0` | Full indoor ride completed; Connect IQ / FIT graphs clean. On the Epix Pro Gen 2, CPS (`VeloSparkP`) reads Power + Cadence only; CSC (`VeloSparkS`) reads Speed + Cadence (set Wheel Size to `2096 mm` on the watch for Distance); when both are paired, the watch reads Power from `VeloSparkP` and Speed/Distance/Cadence from `VeloSparkS`. |
+| **Peloton® Bike (Gen 1)** | `PLTN-RB1VO` (Android 11, Build `RO.260930.C`, OS `11.40.3003`, FW `00_T12`, `AffernetService` `3.4.1` & `3.6.2` via `SensorData` `2.8.3618`) | **M5Stack® M5StickS3 / M5Stack® AtomS3 Lite** (ESP32-S3) | **Garmin® Epix™ Pro (Gen 2)** (FW `28.08`) | `v0.3.0` + `V1_SENSORDATA` | Verified on `AffernetService` `3.4.1` (`V1_CALLBACK`) and `3.6.2` (`V1_SENSORDATA` fallback). On the Epix Pro Gen 2, CPS (`VeloSparkP`) reads Power + Cadence only; CSC (`VeloSparkS`) reads Speed + Cadence (set Wheel Size to `2096 mm` on the watch for Distance); when both are paired, the watch reads Power from `VeloSparkP` and Speed/Distance/Cadence from `VeloSparkS`. |
 
 While we built this for a Garmin® watch setup, `VeloSpark` implements standard Bluetooth SIG Cycling Power (`0x1818`), Cycling Speed & Cadence (`0x1816`), Battery (`0x180F`), and Device Information (`0x180A`) over static Public MACs. Any sports watch, bike computer, or cycling app that accepts standard BLE Cycling Power or Speed/Cadence sensors should work, and up to 2 clients can connect to each bridge at the same time.
 
@@ -280,7 +282,7 @@ We only have one Peloton Bike (`PLTN-RB1VO` Gen 2 console / `IV1Interface`) and 
 | :--- | :--- | :--- | :--- | :--- |
 | **Bike Frame** | Stationary Bike | Peloton® Bike (Gen 1) | Original Gen 1 frame | Wired reed-switch cadence + magnetic resistance sensor. |
 | **Bike Console** | Touchscreen Tablet | `PLTN-RB1VO` | Gen 2 console (letter `O`, not zero `0`) | Android 11 (API 30); install-time Bluetooth permissions. |
-| **Console Firmware** | System OS & Sensor IPC | Build `RO.260930.C` | OS `11.40.3003` / FW `00_T12` | Internal `AffernetService` `3.4.1`. |
+| **Console Firmware** | System OS & Sensor IPC | Build `RO.260930.C` | OS `11.40.3003` / FW `00_T12` | `AffernetService` `3.4.1` (`V1_CALLBACK`) and `3.6.2` (`V1_SENSORDATA` fallback via `SensorData` `2.8.3618`). |
 | **BLE Bridge** | ESP32-S3 Hardware | M5Stack® M5StickS3 & M5Stack® AtomS3 Lite | ESP32-S3 (BLE 5.0 LE) | Both tested and confirmed; also compatible with generic ESP32-S3 boards. |
 | **Sports Watch** | Primary BLE Receiver | Garmin® Epix™ Pro (Gen 2) | Firmware `28.08` | Paired via BLE Cycling Power (`0x1818`) and optional CSC (`0x1816`); virtual wheel uses `2096 mm`. |
 
@@ -351,6 +353,8 @@ VeloSpark wouldn't exist without the groundwork shared by others in the indoor c
 
 * **[selalipop/grupetto](https://github.com/selalipop/grupetto)**: Documented Android Binder IPC binding (`IV1Interface`) to the console's internal `AffernetService` concurrently with native software without root or hardware modification.
 * **[doudar/grupetto](https://github.com/doudar/grupetto)**: Extended `grupetto` with BLE broadcasting and documented Bike+ (`IBikeInterface` / `titan`) `AffernetService` telemetry polling.
+* **[doudar/AfferFree](https://github.com/doudar/AfferFree)**: Documented the MIT-licensed original Bike `SensorData` Messenger transport and `F5`/`F1`/`E1` serial frame formats used for `AffernetService 3.6.2+` recovery.
+* **[digitalducktape/OpenRide](https://github.com/digitalducktape/OpenRide)**: Documented Peloton Home's periodic `AffernetService` reconnects and the passive `AffernetService` binding workaround that prevents `/dev/ttyO0` serial probes from interrupting `SensorData` reads.
 * **[Imran S. Haque, PeloMon: Decoding Peloton](https://ihaque.org/posts/2020/10/15/pelomon-part-i-decoding-peloton/)**: Derived the two-piece polynomial power-to-speed regression (`P < 26W` and `P >= 26W`) used to compute virtual wheel speed from Watts.
 * **[avikohn/peleton-esp32s3-bridge](https://github.com/avikohn/peleton-esp32s3-bridge)**: Validated ESP32-S3 BLE bridge GATT requirements confirming sports watches expect companion Battery (`0x180F`) and Device Information (`0x180A`) services alongside Cycling Power (`0x1818`).
 

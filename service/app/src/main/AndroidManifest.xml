@@ -23,6 +23,7 @@
 
     <queries>
         <package android:name="com.onepeloton.affernetservice" />
+        <package android:name="com.peloton.service.SensorData" />
     </queries>
 
     <application

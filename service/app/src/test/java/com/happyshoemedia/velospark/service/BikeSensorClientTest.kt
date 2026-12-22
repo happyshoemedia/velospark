@@ -609,6 +609,70 @@ class BikeSensorClientTest {
         }
     }
 
+    @Test
+    fun testV1RejectionFallsBackToSensorDataWithPassiveAffernet() {
+        val nowMs = AtomicLong(10_000L)
+        val sensorDataBindCount = AtomicInteger(0)
+        val sensorDataPollCount = AtomicInteger(0)
+        val ops = FakeSensorBinderOps(
+            onRegister = { false },
+            sensorDataAvailable = true,
+            onBindSensorData = {
+                sensorDataBindCount.incrementAndGet()
+                true
+            },
+            onPollSensorData = {
+                sensorDataPollCount.incrementAndGet()
+                V2PollResult(V2PollOutcome.DATA_PRESENT, rpm = 86L, powerCentiWatts = 21_950L)
+            }
+        )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val client = BikeSensorClient(
+                scope = scope,
+                detector = { BikeProtocol.V1_CALLBACK },
+                clockMs = { nowMs.get() },
+                binderOps = ops,
+                ioDispatcher = Dispatchers.IO,
+                v2PollIntervalMs = 25L,
+                sensorDataSettleDelayMs = 20L
+            )
+            client.setPollingActive(true)
+            client.start()
+
+            // Initial V1 Affernet bind connects, but registerV1Callback is rejected (3.6.2+)
+            val v1Binder = FakeIBinder("com.onepeloton.affernetservice.IV1Interface")
+            client.connection.onServiceConnected(null, v1Binder)
+            assertTrue(ops.awaitRegister(1))
+
+            // Passive Affernet bind + SensorData bind should occur after settle delay
+            assertTrue(awaitCondition { sensorDataBindCount.get() >= 1 })
+            assertTrue(ops.bindCount.get() >= 2) // 1 initial V1 bind + 1 passive Affernet bind
+
+            // SensorData Messenger connects and returns live telemetry
+            val sdBinder = FakeIBinder("android.os.IMessenger")
+            client.connection.onServiceConnected(null, sdBinder)
+            assertTrue(awaitCondition { client.isSensorBound })
+            assertEquals(BikeProtocol.V1_SENSORDATA, client.detectedProtocol)
+            assertEquals("V1_SENSORDATA", client.statusSummary())
+
+            val out = BikeSensorClient.TelemetrySample()
+            client.readCurrentTelemetry(out)
+            assertEquals(220, out.watts) // 219.5 W rounds to 220 W
+            assertEquals(86.0, out.rpm, 0.0)
+
+            // Polling continues while active
+            assertTrue(awaitCondition { sensorDataPollCount.get() >= 3 })
+
+            // Stop releases both SensorData and passive Affernet bindings
+            val unbindsBeforeStop = ops.unbindCount.get()
+            client.stop()
+            assertTrue(ops.unbindCount.get() >= unbindsBeforeStop + 2)
+        } finally {
+            scope.cancel()
+        }
+    }
+
     private fun awaitCondition(timeoutMs: Long = 2_000L, predicate: () -> Boolean): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
@@ -620,13 +684,17 @@ class BikeSensorClientTest {
 
     private class FakeSensorBinderOps(
         private val onRegister: () -> Boolean = { true },
-        private val onPollV2: () -> V2PollResult = { V2PollResult(V2PollOutcome.NO_DATA) }
+        private val onPollV2: () -> V2PollResult = { V2PollResult(V2PollOutcome.NO_DATA) },
+        private val sensorDataAvailable: Boolean = false,
+        private val onBindSensorData: () -> Boolean = { false },
+        private val onPollSensorData: () -> V2PollResult = { V2PollResult(V2PollOutcome.NO_DATA) }
     ) : SensorBinderOps {
         val bindCount = AtomicInteger(0)
         val unbindCount = AtomicInteger(0)
         val registerCount = AtomicInteger(0)
         val unregisterCount = AtomicInteger(0)
         val pollCount = AtomicInteger(0)
+        val stopAffernetCount = AtomicInteger(0)
         val unregisteredBinders = CopyOnWriteArrayList<IBinder>()
 
         @Volatile
@@ -668,6 +736,20 @@ class BikeSensorClientTest {
             pollCount.incrementAndGet()
             return nextPollOverride?.invoke() ?: onPollV2()
         }
+
+        override fun isSensorDataAvailable(): Boolean = sensorDataAvailable
+
+        override fun bindSensorDataService(connection: ServiceConnection): Boolean = onBindSensorData()
+
+        override fun stopAffernetService() {
+            stopAffernetCount.incrementAndGet()
+        }
+
+        override fun pollSensorData(
+            binder: IBinder,
+            timeoutMs: Long,
+            includeResistance: Boolean
+        ): V2PollResult = onPollSensorData()
 
         fun awaitRegister(expectedCount: Int, timeoutMs: Long = 2_000L): Boolean {
             val deadline = System.currentTimeMillis() + timeoutMs
