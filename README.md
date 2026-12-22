@@ -266,6 +266,7 @@ Streaming metrics directly from the bike's Android 11 tablet to a Garmin® sport
 | :--- | :--- | :--- |
 | **1. Tablet Enforces Rotating RPA** | Android 11 forces all sideloaded apps to advertise BLE using a rotating **Resolvable Private Address (RPA)** instead of the hardware MAC. | Broadcasting a static Public MAC on Android 11 requires `BLUETOOTH_PRIVILEGED`, which is locked behind OEM firmware signing keys. |
 | **2. Sports Watches Ignore RPA** | Garmin® watches and head units **silently filter out and ignore RPA advertisements** during sensor pairing, expecting physical power meters to use a static Public MAC plus full GATT profile services (`0x1818` Cycling Power + `0x180F` Battery + `0x180A` Device Info). | Even when the tablet broadcasts valid `0x1818` packets, the watch never displays the sensor because the advertisement comes from an RPA. |
+| **3. One MAC = One Watch Profile (Why 2 Bridges for All 4 Metrics)** | Garmin® watches ignore wheel revolution data inside `0x1818` Cycling Power and enforce **1 BLE MAC = 1 sensor profile** (hiding `0x1816` Speed/Cadence when `0x1818` is on the same MAC). | A single ESP32-S3 (`NimBLE`) shares one global GATT database and cannot hold two simultaneous connections from the same watch MAC, so `VeloSparkP` (`0x1818`) and `VeloSparkS` (`0x1816`) run on separate boards with distinct static Public MACs. |
 
 ### Our Solution
 Instead of fighting locked tablet OS permissions, buying $100+ dedicated commercial adapters, or modifying bike wiring, **VeloSpark** splits the job cleanly across dedicated single-purpose tools using commodity ~$5–$15 ESP32-S3 boards (~$10–$30 total even if running both CPS and CSC):
@@ -302,7 +303,7 @@ flowchart LR
 <a id="tested-baseline"></a>
 ## Tested Hardware & Software Baseline
 
-We only have one Peloton Bike (`PLTN-RB1VO` Gen 2 console / `IV1Interface`) and one Garmin watch on hand, so VeloSpark has only been hardware-verified on the exact hardware, OS, and firmware combination below. Experimental **Peloton Bike+ (`PLTN-TTR01` / `titan` / `IBikeInterface`)** support is included based on community findings and pure-JVM unit tests, but remains **untested on Bike+ hardware**. Other bike frames, console generations, firmware builds, or receivers may behave differently.
+We only have one Peloton Bike (`PLTN-RB1VO` Gen 2 console, tested on both `IV1Interface` and `SensorData` `V1_SENSORDATA`) and one Garmin watch on hand, so VeloSpark has only been hardware-verified on the exact hardware, OS, and firmware combination below. Experimental **Peloton Bike+ (`PLTN-TTR01` / `titan` / `IBikeInterface`)** support is included based on community findings and pure-JVM unit tests, but remains **untested on Bike+ hardware**. Other bike frames, console generations, firmware builds, or receivers may behave differently.
 
 ### Runtime Hardware & Firmware
 
