@@ -46,7 +46,7 @@ flowchart TD
 * **Turn On & Verify (Zero Arguments by Default)**: No IP addresses, MAC addresses, or required CLI flags; just run the script to verify 5 packets. For extended live monitoring (e.g. walking to the bike and pedaling), pass an explicit target with `-d`/`--duration` (`-t cps|csc|console -d <1..300>`). Invalid flags, `-d` without `-t`, or out-of-range durations fail fast with exit code `1`.
 * **Slot-Safe by Default**: Never permanently occupies a BLE slot; always calls `stop_notify()` (bounded to `2.0s`) for explicit BlueZ/WinRT CCCD cleanup before `disconnect()` after verifying 5 live packets (or completing `-d/--duration` / `Ctrl+C` / bounded timeouts).
 * **Actionable Diagnostics**: Clearly distinguishes between a missing `VeloSpark` console broadcast, a missing `VeloSparkP` / `VeloSparkS` bridge broadcast, and a bridge advertising without an active upstream `0x2A63` feed.
-* **On-Demand Live Inspection**: As the ecosystem's dedicated diagnostic tool, `Probe` intentionally streams line-buffered live decoded `0x2A63` telemetry and GATT validation results to `stdout` when run, replacing the need for continuous telemetry logging in `Service` and `Bridge`.
+* **On-Demand Live Inspection**: As the ecosystem's dedicated diagnostic tool, `Probe` intentionally streams line-buffered live decoded `0x2A63` / `0x2A5B` telemetry and GATT validation results to `stdout` when run, replacing the need for continuous telemetry logging in `Service` and `Bridge`.
 
 ---
 
@@ -77,7 +77,7 @@ flowchart TD
 > [!NOTE]
 > `VeloSparkP` and `VeloSparkS` enforce strict Garmin® connection requirements (`FAIL` on mismatch, including any non-Public MAC other than `unknown` OS backend), whereas `VeloSpark` (console) treats non-RPA `random`/`unknown` addresses, `0x2A5D != 0x05`, and extra `0x2A65` feature bits (when `0x0000000C` is present) as `[WARN]` (failing only on `Public MAC` or missing `0x0000000C`). During live `0x2A63` / `0x2A5B` telemetry, mismatched flags fail the verdict, while negative Watts (`< 0 W` on CPS) emit a `[WARN]`.
 
-For the byte-by-byte `0x2A63` payload specification, see the root **[README.md](../README.md#14-byte-0x2a63-cycling-power-measurement-payload-little-endian)**.
+For the byte-by-byte `0x2A63` and `0x2A5B` payload specifications, see the root **[README.md](../README.md#14-byte-0x2a63-cycling-power-measurement-payload-little-endian)**.
 
 ---
 

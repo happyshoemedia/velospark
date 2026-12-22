@@ -1,6 +1,6 @@
 # VeloSpark Service
 
-**VeloSpark Service** (`VeloSpark`) is the headless Android 11 foreground service for **[VeloSpark](../README.md)**. Running silently on a compatible Peloton® console (`PLTN-RB1VO` verified baseline; experimental `PLTN-TTR01` / `titan` Bike+ support), it reads live Power and Cadence from the console's internal sensor service, derives virtual wheel Speed and Distance, and broadcasts them over Bluetooth Low Energy (Cycling Power Service `0x1818`) with no UI or manual setup.
+**VeloSpark Service** (`VeloSpark`) is the headless-by-default Android 11 foreground service for **[VeloSpark](../README.md)**. Running silently on a compatible Peloton® console (`PLTN-RB1VO` verified baseline; experimental `PLTN-TTR01` / `titan` Bike+ support), it reads live Power and Cadence from the console's internal sensor service, derives virtual wheel Speed and Distance, and broadcasts them over Bluetooth Low Energy (Cycling Power Service `0x1818`) with zero manual setup (plus an optional `WindowManager` blackout ride display when `SYSTEM_ALERT_WINDOW` is granted).
 
 ---
 
@@ -21,6 +21,7 @@ flowchart LR
     SD["SensorData (V1_SENSORDATA / Bike 3.6.2+ Fallback)"] -->|"Client-Gated Messenger Poll (2.0 Hz Active / 0.5 Hz Idle / 0 Hz Unsubscribed)"| Client
     V2["AffernetService (IBikeInterface / Bike+ <=3.4.1)"] -->|"Client-Gated Poll (2.0 Hz Active / 0.5 Hz Idle / 0 Hz Unsubscribed)"| Client
     Client -->|"Watts + RPM (Zero-Alloc)"| Model["PowerSpeedModel & CyclingTelemetryIntegrator"]
+    Client -.->|"Watts + RPM + Resistance (Opt-In)"| Overlay["RideOverlayController (Blackout Display)"]
     Model -->|"1.0 Hz Snapshot"| Encoder["CpsMeasurementEncoder (14B 0x2A63)"]
     Encoder -->|"GATT Notify"| BLE["VeloSparkBleServer (VeloSpark - RPA)"]
     BLE -->|"0x1818 (2 Client Slots)"| Bridge["VeloSpark Bridges (VeloSparkP CPS / VeloSparkS CSC)"]
@@ -247,6 +248,8 @@ Because `VeloSpark` accepts **2 active BLE client connections**, dual `VeloSpark
 | **Inspect GATT & connections** | `adb shell "dumpsys bluetooth_manager | grep -A 15 'GATT Handle Map'"` *(verifies a single `0x1818` service and active connection count)* |
 | **Restart service** | `adb shell "am start-foreground-service -a com.happyshoemedia.velospark.action.STOP -n com.happyshoemedia.velospark/.service.VeloSparkService && sleep 1 && am start-foreground-service -a com.happyshoemedia.velospark.action.START -n com.happyshoemedia.velospark/.service.VeloSparkService"` |
 | **Stop service** | `adb shell am start-foreground-service -a com.happyshoemedia.velospark.action.STOP -n com.happyshoemedia.velospark/.service.VeloSparkService` |
+| **Enable blackout display** | `adb shell appops set com.happyshoemedia.velospark SYSTEM_ALERT_WINDOW allow` |
+| **Disable blackout display** | `adb shell appops set com.happyshoemedia.velospark SYSTEM_ALERT_WINDOW deny` |
 | **Enable console Bluetooth** | `adb shell svc bluetooth enable` |
 | **Force stop** | `adb shell am force-stop com.happyshoemedia.velospark` |
 | **Uninstall app** | `adb uninstall com.happyshoemedia.velospark` |
@@ -268,7 +271,7 @@ adb install -r -g velospark-service-<tag>.apk
 * **Does `VeloSpark Service` survive a tablet reboot or sleep cycle?**
   Yes. `BootReceiver` handles `BOOT_COMPLETED`, `QUICKBOOT_POWERON`, and `MY_PACKAGE_REPLACED`, while `BikeSensorClient` and `VeloSparkBleServer` automatically recover from IPC or Bluetooth adapter restarts.
 * **It worked previously, but stopped reporting Power and Cadence after a Peloton console update.**
-  `VeloSpark Service` relies on the console's internal `AffernetService` IPC interface, which can change across OEM OS updates. Inspect `adb logcat -s VELOSPARK:W` (and run `ACTION_STATUS` + `adb logcat -d -s VELOSPARK:I`: if `Sensor IPC Bound: false` persists while pedaling alongside `VELOSPARK` binding error logs, rather than simple `0 W` idle readings, an OTA likely changed the IPC contract). Compare your console's OS/build version (**Settings → About Tablet**) against the [Tested Hardware & Software Baseline](../README.md#tested-baseline), and include both the build string and `logcat` excerpt if opening an issue or PR.
+  `VeloSpark Service` binds to `AffernetService` first and automatically falls back to `V1_SENSORDATA` (`com.peloton.service.SensorData`) on `AffernetService 3.6.2+` (original Bike only). If an OTA update breaks both paths, inspect `adb logcat -s VELOSPARK:W` and run `ACTION_STATUS` + `adb logcat -d -s VELOSPARK:I` (if `Sensor IPC Bound: false` persists while pedaling alongside `VELOSPARK` binding error logs, rather than simple `0 W` idle readings, an OTA likely changed the IPC contract). Compare your console's OS/build version (**Settings → About Tablet**) against the [Tested Hardware & Software Baseline](../README.md#tested-baseline), and include both the build string and `logcat` excerpt if opening an issue or PR.
 
 ---
 

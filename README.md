@@ -1,18 +1,17 @@
 # VeloSpark
 
-> [!NOTE]
-> **AffernetService `3.6.2+` Compatibility Update (December 21, 2026)**
->
-> Peloton® updated `com.onepeloton.affernetservice` to `3.6.2` (`versionCode 3006002`) with a `ClientAuthorizer` signing-certificate check that blocks third-party Binder IPC callers.
->
-> * **Original Bike (`PLTN-RB1VO` / `PLTN-RB1VQ`) on `AffernetService <= 3.4.1`:** Unchanged — uses `IV1Interface` (`V1_CALLBACK`) and works alongside the stock Peloton® app.
-> * **Original Bike (`PLTN-RB1VO` / `PLTN-RB1VQ`) on `AffernetService 3.6.2+`:** `VeloSpark Service` automatically falls back to **`V1_SENSORDATA`** (`com.peloton.service.SensorData` Messenger polling with a passive `AffernetService` binding), verified live on `PLTN-RB1VO` with `AffernetService 3.6.2`. **Trade-off:** Because only one reader can own the bike's serial port (`/dev/ttyO0`) at a time, you cannot run stock Peloton® rides simultaneously in `V1_SENSORDATA` mode — keep the console on the home screen (or another app) while your watch/app receives live Power, Cadence, Speed, and Distance. If you ever want to take a stock Peloton® ride on `3.6.2+`, stop `VeloSpark Service` first via `ACTION_STOP` (see [Useful ADB Commands](#useful-adb-commands-velospark-service)) and restart it with `ACTION_START` afterward.
-> * **Bike+ (`PLTN-TTR01` / `titan`):** Unchanged on `AffernetService <= 3.4.1` (`IBikeInterface`, untested on hardware), but **broken on `AffernetService 3.6.2+`** because Bike+ does not have `com.peloton.service.SensorData` (its controller is USB-C `317e:a005`).
-> * **Optional Blackout Ride Display (All Supported Protocols):** To show clean on-screen metrics without Peloton® promo clutter, grant `SYSTEM_ALERT_WINDOW` (`adb shell appops set com.happyshoemedia.velospark SYSTEM_ALERT_WINDOW allow`). It auto-appears when you pedal, shows Time (auto-paused at `0 RPM`), Cadence, Power, Resistance (`--` on `V1_CALLBACK`/`V2_POLLING`), Speed, Distance, and Total Output (`kJ`) with a 2-layout toggle (`LAYOUT`), `RESET`, and collapsible `HIDE` pill (`TIME | RPM | W | %`), and auto-hides after 30 seconds at `0 RPM`. Skip the `appops` grant to keep `VeloSpark Service` 100% headless.
-
 **VeloSpark** is a weekend open-source project we built to stream live indoor cycling metrics (Power, Cadence, Speed, and Distance) from a compatible Peloton® Bike console to Garmin® sports watches and cycling apps over standard Bluetooth Low Energy (Cycling Power `0x1818` and/or Cycling Speed & Cadence `0x1816`), with no companion app, cloud subscription, or daily IP setup.
 
 Because Android 11 prevents sideloaded apps from advertising a static Public MAC (which Garmin® watches require), VeloSpark pairs a background service on the bike with an inexpensive, USB-powered **ESP32-S3** bridge device (an off-the-shelf board, no soldering required). Once set up, both run headless in the background and recover on their own across reboots, sleep cycles, and BLE disconnects.
+
+### `AffernetService 3.6.2+` Compatibility Update (December 2026)
+
+Peloton® updated `com.onepeloton.affernetservice` to `3.6.2` (`versionCode 3006002`) with a `ClientAuthorizer` signing-certificate check that blocks third-party Binder IPC callers:
+
+* **Original Bike (`PLTN-RB1VO` / `PLTN-RB1VQ`) on `AffernetService <= 3.4.1`**: Unchanged — uses `IV1Interface` (`V1_CALLBACK`) and works alongside the stock Peloton® app.
+* **Original Bike (`PLTN-RB1VO` / `PLTN-RB1VQ`) on `AffernetService 3.6.2+`**: `VeloSpark Service` automatically falls back to **`V1_SENSORDATA`** (`com.peloton.service.SensorData` Messenger polling with a passive `AffernetService` binding), verified live on `PLTN-RB1VO` with `AffernetService 3.6.2`. Because only one reader can own the bike's serial port (`/dev/ttyO0`) at a time, you cannot run stock Peloton® rides simultaneously in `V1_SENSORDATA` mode — keep the console on the home screen (or another app) while your watch/app receives live Power, Cadence, Speed, and Distance. If you ever want to take a stock Peloton® ride on `3.6.2+`, stop `VeloSpark Service` first via `ACTION_STOP` (see [Useful ADB Commands](#useful-adb-commands-velospark-service)) and restart it with `ACTION_START` afterward.
+* **Bike+ (`PLTN-TTR01` / `titan`)**: Unchanged on `AffernetService <= 3.4.1` (`IBikeInterface`, untested on hardware), but **broken on `AffernetService 3.6.2+`** because Bike+ does not have `com.peloton.service.SensorData` (its controller is USB-C `317e:a005`).
+* **Optional Blackout Ride Display**: If you lost *Just Ride* on `3.6.2+` (or just want a clean metrics screen on any supported protocol, with or without bridges), see [Optional Blackout Ride Display](#optional-blackout-ride-display).
 
 ---
 
@@ -73,6 +72,7 @@ If you already sideload apps on your console with OpenPelo or a similar tool, in
 1. Make sure **Bluetooth** is turned **ON** in the console's **Device Settings → Connected devices**.
 2. Reboot the console once (so `BootReceiver` starts `VeloSpark Service` automatically) or start `com.happyshoemedia.velospark/.service.VeloSparkService` from your tool/shell.
 3. Exempt **VeloSpark Service** (`com.happyshoemedia.velospark`) from Android battery optimization / Doze so it stays active when the screen sleeps.
+4. *(Optional)* Grant **Display over other apps** (`SYSTEM_ALERT_WINDOW`) if you want the [Optional Blackout Ride Display](#optional-blackout-ride-display); leave it denied to keep `VeloSpark Service` 100% headless.
 
 Once installed, jump straight to **[Step 3: Flash & Power On `VeloSpark Bridge`](#step-3-flash--power-on-velospark-bridge-velosparkp--velosparks)**.
 
@@ -163,6 +163,24 @@ Once installed, jump straight to **[Step 3: Flash & Power On `VeloSpark Bridge`]
    * Open the pairing screen, search for Power / Cadence over Bluetooth, and select **`VeloSparkP`** *(rather than `VeloSpark` so the bridges keep the console's 2 slots)*. Both your watch and the app receive live metrics simultaneously.
 3. **Quick pre-ride sanity check**: Because `VeloSparkP` and `VeloSparkS` advertise even while waiting for the console's `VeloSpark` feed, pedal briefly to confirm non-zero Watts/RPM on your watch before starting a workout.
 
+### Optional Blackout Ride Display
+
+By default, `VeloSpark Service` runs 100% headless with no UI. If you want clean on-screen ride metrics without Peloton® promo clutter (especially useful on `AffernetService 3.6.2+` where *Just Ride* cannot run concurrently, and works standalone even without an ESP32-S3 bridge or watch), grant `SYSTEM_ALERT_WINDOW`:
+
+```bash
+adb shell appops set com.happyshoemedia.velospark SYSTEM_ALERT_WINDOW allow
+```
+
+Once enabled, the pure-black overlay appears automatically on your first pedal stroke, keeps the screen awake while riding, and hides automatically after 30 seconds at `0 RPM` (auto-resetting session totals after 5 minutes idle). It shows elapsed Time (auto-paused at `0 RPM`), Cadence, Power, Resistance (`%` on `V1_SENSORDATA`; `--` on `V1_CALLBACK` and `V2_POLLING`), Speed, Distance, and Total Output (`kJ`), with three top-right controls:
+* **`LAYOUT`**: Toggles between the default 2-row hero view and a 6-across bottom bar.
+* **`RESET`**: Clears current ride totals and averages.
+* **`HIDE`**: Collapses the full-screen view into a compact top-right live pill (`TIME | RPM | W | %`); tap the pill to expand it again.
+
+To disable it and return to 100% headless mode at any time:
+```bash
+adb shell appops set com.happyshoemedia.velospark SYSTEM_ALERT_WINDOW deny
+```
+
 ---
 
 ## Management & Troubleshooting
@@ -206,6 +224,8 @@ flowchart TD
 | **Dump BLE server status** | `adb shell am start-foreground-service -a com.happyshoemedia.velospark.action.STATUS -n com.happyshoemedia.velospark/.service.VeloSparkService` |
 | **Restart service** | `adb shell "am start-foreground-service -a com.happyshoemedia.velospark.action.STOP -n com.happyshoemedia.velospark/.service.VeloSparkService && sleep 1 && am start-foreground-service -a com.happyshoemedia.velospark.action.START -n com.happyshoemedia.velospark/.service.VeloSparkService"` |
 | **Stop service** | `adb shell am start-foreground-service -a com.happyshoemedia.velospark.action.STOP -n com.happyshoemedia.velospark/.service.VeloSparkService` |
+| **Enable blackout display** | `adb shell appops set com.happyshoemedia.velospark SYSTEM_ALERT_WINDOW allow` |
+| **Disable blackout display** | `adb shell appops set com.happyshoemedia.velospark SYSTEM_ALERT_WINDOW deny` |
 | **Enable console Bluetooth** | `adb shell svc bluetooth enable` |
 | **Force stop** | `adb shell am force-stop com.happyshoemedia.velospark` |
 | **Uninstall app** | `adb uninstall com.happyshoemedia.velospark` |
@@ -234,7 +254,7 @@ flowchart TD
 * **Does `VeloSpark Service` survive a tablet reboot or sleep cycle?**  
   Yes. It registers `BOOT_COMPLETED`, `QUICKBOOT_POWERON`, and `MY_PACKAGE_REPLACED` receivers, holds a `PARTIAL_WAKE_LOCK` (`START_STICKY`) while a BLE central (such as `VeloSpark Bridge`) is connected so telemetry stays ready across sleep cycles (while still allowing the console to sleep when the Bridge is unplugged), and automatically rebinds to sensor and Bluetooth services if either restarts.
 * **It worked previously, but stopped reporting Power and Cadence after a Peloton console update.**  
-  `VeloSpark Service` relies on the console's internal `AffernetService` IPC interface, which can change across OEM OS updates. Inspect `adb logcat -s VELOSPARK:W` (and run `ACTION_STATUS` + `adb logcat -d -s VELOSPARK:I`: if `Sensor IPC Bound: false` persists while pedaling alongside `VELOSPARK` binding error logs, rather than simple `0 W` idle readings, an OTA likely changed the IPC contract). Compare your console's OS/build version (**Settings → About Tablet**) against the [Tested Hardware & Software Baseline](#tested-baseline), and include both the build string and `logcat` excerpt if opening an issue or PR.
+  `VeloSpark Service` binds to `AffernetService` first and automatically falls back to `V1_SENSORDATA` (`com.peloton.service.SensorData`) on `AffernetService 3.6.2+` (original Bike only). If an OTA update breaks both paths, inspect `adb logcat -s VELOSPARK:W` and run `ACTION_STATUS` + `adb logcat -d -s VELOSPARK:I` (if `Sensor IPC Bound: false` persists while pedaling alongside `VELOSPARK` binding errors, rather than simple `0 W` idle readings, an OTA likely changed the IPC contract). Compare your console's OS/build version (**Settings → About Tablet**) against the [Tested Hardware & Software Baseline](#tested-baseline), and include both the build string and `logcat` excerpt if opening an issue or PR.
 
 ---
 
@@ -334,7 +354,19 @@ We only have one Peloton Bike (`PLTN-RB1VO` Gen 2 console / `IV1Interface`) and 
 | `12..13` | 2 B | **Last Crank Event Time** | `uint16` LE | `1/1024` s units (rolls over modulo `65536`) |
 
 * **Metrics Included**: Power (Watts), Cadence (RPM), Speed, and Distance.
-* **Metrics Out of Scope**: Manual resistance knob percentage is not part of standard Bluetooth Cycling Power (`0x1818`). Heart rate and calories are calculated directly by your watch or training app.
+* **Metrics Out of Scope**: Manual resistance knob percentage is not part of standard Bluetooth Cycling Power (`0x1818`), though it is shown on the optional blackout ride display when running in `V1_SENSORDATA` mode. Heart rate and calories are calculated directly by your watch or training app.
+
+### 11-Byte `0x2A5B` Cycling Speed & Cadence Measurement Payload (Little-Endian)
+
+`VeloSparkS` (`csc` Bridge) hosts `0x1816` (`0x2A5C` CSC Feature = `0x0003`, `0x2A5D` Sensor Location = `0x05`, `0x2A55` SC Control Point returning `0x10 <op> 0x02`) and translates each `1.0 Hz` upstream `0x2A63` notification into an 11-byte `0x2A5B` notification:
+
+| Bytes | Size | Field | Type | Resolution / Derivation |
+| :--- | :--- | :--- | :--- | :--- |
+| `0` | 1 B | **Flags** | `uint8` | `0x03` (Bit 0: Wheel Rev Data Present, Bit 1: Crank Rev Data Present) |
+| `1..4` | 4 B | **Cumulative Wheel Revolutions** | `uint32` LE | Forwarded from `0x2A63[4..7]` (`2096 mm` virtual wheel) → **Speed & Distance** |
+| `5..6` | 2 B | **Last Wheel Event Time** | `uint16` LE | `1/1024` s units (unwrapped from `0x2A63` `1/2048` s clock, rolls over modulo `65536`) |
+| `7..8` | 2 B | **Cumulative Crank Revolutions** | `uint16` LE | Forwarded from `0x2A63[10..11]` → **Cadence** |
+| `9..10` | 2 B | **Last Crank Event Time** | `uint16` LE | `1/1024` s units (forwarded from `0x2A63[12..13]`, rolls over modulo `65536`) |
 
 ---
 

@@ -86,7 +86,7 @@ We've personally tested **VeloSpark Bridge** on both an **M5Stack® M5StickS3** 
 | **Device Info (`0x180A`)** | `0x2A29` (`VeloSpark`), `0x2A24` (`VeloSpark Bridge CPS`), `0x2A25` (Public MAC), `0x2A26` (`0.3.0`) | `0x2A29` (`VeloSpark`), `0x2A24` (`VeloSpark Bridge CSC`), `0x2A25` (Public MAC), `0x2A26` (`0.3.0`) |
 | **Notification Rate** | `1.0 Hz` (14-byte LE `0x2A63`, `Flags = 0x0030`) | `1.0 Hz` (11-byte LE `0x2A5B`, `Flags = 0x03`) |
 
-For the byte-by-byte `0x2A63` payload specification, see the root **[README.md](../README.md#14-byte-0x2a63-cycling-power-measurement-payload-little-endian)**.
+For the byte-by-byte `0x2A63` and `0x2A5B` payload specifications, see the root **[README.md](../README.md#14-byte-0x2a63-cycling-power-measurement-payload-little-endian)**.
 
 ---
 
@@ -113,7 +113,7 @@ bridge/
 #### Option A: Pre-Built Firmware (Recommended, No Build Tools)
 1. **Browser Web Flasher (ESP Web Tools)**:
    * Open the **[VeloSpark Bridge Web Flasher](https://happyshoemedia.github.io/velospark/)** in **Google Chrome** or **Microsoft Edge** on Windows 11, macOS, or Linux.
-   * Plug your **M5StickS3 / AtomS3 Lite / ESP32-S3** into your computer with a USB-C data cable, click **Connect**, select the serial device when prompted, and then click **Install**.
+   * Plug your **M5StickS3 / AtomS3 Lite / ESP32-S3** into your computer with a USB-C data cable, click **Connect** under **CPS Bridge (`VeloSparkP`)** and/or **CSC Bridge (`VeloSparkS`)**, select the serial device when prompted, and click **Install**. *(If using both profiles, flash each onto its own ESP32-S3 one at a time.)*
 2. **CLI (`esptool`)**:
    * Download `velospark-bridge-cps-<tag>-esp32s3-merged.bin` (`VeloSparkP`) and/or `velospark-bridge-csc-<tag>-esp32s3-merged.bin` (`VeloSparkS`) from **[GitHub Releases](https://github.com/happyshoemedia/velospark/releases)** and flash at offset `0x0`:
      ```bash
