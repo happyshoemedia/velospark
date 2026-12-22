@@ -416,7 +416,7 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
             patch.object(probe, "PACKET_TIMEOUT_SECONDS", 0.5),
             contextlib.redirect_stdout(io.StringIO()),
         ):
-            count, flags_ok = await probe._verify_live_packets(client)
+            count, flags_ok, _ = await probe._verify_live_packets(client)
         self.assertEqual(count, 0)
         self.assertTrue(flags_ok)
         client.stop_notify.assert_awaited_once()
@@ -441,8 +441,9 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
             patch.object(probe, "PACKET_TIMEOUT_SECONDS", 5.0),
             contextlib.redirect_stdout(buf),
         ):
-            count, _ = await probe._verify_live_packets(client, disc_event)
+            count, _, stream_healthy = await probe._verify_live_packets(client, disc_event)
         self.assertEqual(count, 1)
+        self.assertFalse(stream_healthy)
         self.assertIn("disconnected mid-stream", buf.getvalue())
         client.stop_notify.assert_not_awaited()
         for t in bg_tasks:
@@ -677,7 +678,7 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
         client.start_notify.side_effect = _start_five_bad_flags
         bad_flags_out = io.StringIO()
         with contextlib.redirect_stdout(bad_flags_out):
-            count, flags_ok = await probe._verify_live_packets(client)
+            count, flags_ok, _ = await probe._verify_live_packets(client)
         self.assertEqual(count, 5)
         self.assertFalse(flags_ok)
         bad_flags_text = bad_flags_out.getvalue()
@@ -698,7 +699,7 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
         client.start_notify.side_effect = _start_five_negative_watts
         neg_watts_out = io.StringIO()
         with contextlib.redirect_stdout(neg_watts_out):
-            count, flags_ok = await probe._verify_live_packets(client)
+            count, flags_ok, _ = await probe._verify_live_packets(client)
         self.assertEqual(count, 5)
         self.assertTrue(flags_ok)
         self.assertIn("[WARN: Watts=-15, expected 0..32767]", neg_watts_out.getvalue())
@@ -718,7 +719,7 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
 
         client.start_notify.side_effect = _start_five_then_drop
         with contextlib.redirect_stdout(io.StringIO()):
-            count, flags_ok = await probe._verify_live_packets(client, disc_event)
+            count, flags_ok, _ = await probe._verify_live_packets(client, disc_event)
         self.assertEqual(count, 5)
         self.assertTrue(flags_ok)
 
@@ -901,7 +902,7 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
                 AsyncMock(return_value=probe.ScanResult(cps_bridge=bridge_dev)),
             ),
             patch.object(probe, "BleakClient", return_value=c),
-            patch.object(probe, "PACKET_TIMEOUT_SECONDS", 0.05),
+            patch.object(probe, "PACKET_TIMEOUT_SECONDS", 2.0),
             contextlib.redirect_stdout(out),
         ):
             rc = await probe.run_probe(duration=1, target_mode="cps")
@@ -913,6 +914,94 @@ class TestAsyncProbeWorkflows(unittest.IsolatedAsyncioTestCase):
         self.assertIn(
             "VERDICT: PASS — VeloSparkP healthy end-to-end (7 packets received over 1s)", output
         )
+
+    async def test_duration_mode_fails_on_mid_stream_stall_and_disconnect(self) -> None:
+        bridge_dev = _bluez_device("24:0A:C4:00:00:01", "VeloSparkP", "public")
+        meas_char = _FakeChar(probe.CPS_MEAS, 10, ["read", "notify"])
+        bridge_services = [
+            _FakeService(
+                probe.CPS_SVC,
+                [
+                    meas_char,
+                    _FakeChar(probe.SENSOR_LOC, 12, ["read"]),
+                    _FakeChar(probe.CPS_FEAT, 14, ["read"]),
+                ],
+            ),
+            _FakeService(probe.BATTERY_SVC, [_FakeChar(probe.BATTERY_LEVEL, 20, ["read"])]),
+            _FakeService(
+                probe.DEVICE_INFO_SVC,
+                [
+                    _FakeChar(probe.MANUFACTURER_NAME, 30, ["read"]),
+                    _FakeChar(probe.MODEL_NUMBER, 32, ["read"]),
+                ],
+            ),
+        ]
+
+        for trigger_disconnect in (False, True):
+
+            def _make_client(
+                _target: Any,
+                disconnected_callback: Callable[[Any], None] | None = None,
+                should_disconnect: bool = trigger_disconnect,
+                **_kwargs: Any,
+            ) -> AsyncMock:
+                c = AsyncMock()
+                c.is_connected = False
+                c.services = bridge_services
+
+                async def _connect() -> bool:
+                    c.is_connected = True
+                    return True
+
+                async def _disconnect() -> bool:
+                    c.is_connected = False
+                    if disconnected_callback is not None:
+                        disconnected_callback(c)
+                    return True
+
+                async def _read(char: _FakeChar) -> bytearray:
+                    if char.uuid == probe.SENSOR_LOC:
+                        return bytearray([0x05])
+                    if char.uuid == probe.BATTERY_LEVEL:
+                        return bytearray([100])
+                    if char.uuid == probe.MANUFACTURER_NAME:
+                        return bytearray(b"VeloSpark")
+                    if char.uuid == probe.MODEL_NUMBER:
+                        return bytearray(b"VeloSpark Bridge CPS")
+                    return bytearray(struct.pack("<I", 0x0000000C))
+
+                async def _start_notify(
+                    _char: _FakeChar, cb: Callable[[Any, bytearray], None]
+                ) -> None:
+                    cb(meas_char, bytearray(_encode_cps(195, 100, 2048, 50, 1024)))
+                    if should_disconnect and disconnected_callback is not None:
+                        c.is_connected = False
+                        disconnected_callback(c)
+
+                c.connect.side_effect = _connect
+                c.disconnect.side_effect = _disconnect
+                c.read_gatt_char.side_effect = _read
+                c.start_notify.side_effect = _start_notify
+                return c
+
+            out = io.StringIO()
+            with (
+                patch.object(
+                    probe,
+                    "discover_targets",
+                    AsyncMock(return_value=probe.ScanResult(cps_bridge=bridge_dev)),
+                ),
+                patch.object(probe, "BleakClient", side_effect=_make_client),
+                patch.object(probe, "PACKET_TIMEOUT_SECONDS", 0.05),
+                contextlib.redirect_stdout(out),
+            ):
+                rc = await probe.run_probe(duration=2, target_mode="cps")
+
+            output = out.getvalue()
+            self.assertEqual(rc, 1)
+            self.assertIn("VERDICT: FAIL — VeloSparkP stream interrupted early", output)
+            if not trigger_disconnect:
+                self.assertIn("Disconnected cleanly from VeloSparkP", output)
 
     async def test_validate_csc_gatt_and_profile_isolation(self) -> None:
         csc_meas = _FakeChar(probe.CSC_MEAS, 10, ["read", "notify"])

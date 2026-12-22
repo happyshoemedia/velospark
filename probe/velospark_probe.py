@@ -949,7 +949,7 @@ async def _verify_live_packets(
     disconnected_event: asyncio.Event | None = None,
     duration: int | None = None,
     profile: Literal["cps", "csc"] = "cps",
-) -> tuple[int, bool]:
+) -> tuple[int, bool, bool]:
     """Subscribe to 0x2A63 or 0x2A5B and collect REQUIRED_PACKETS or monitor for `duration`s.
 
     Enforces both a per-packet idle timeout and an overall stream deadline so malformed
@@ -1012,8 +1012,12 @@ async def _verify_live_packets(
 
         async def _watch_disconnect() -> bool:
             await event.wait()
-            if not queue.full():
-                queue.put_nowait(None)
+            while queue.full():
+                try:
+                    queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+            queue.put_nowait(None)
             return True
 
         disconnect_waiter = asyncio.create_task(_watch_disconnect())
@@ -1021,6 +1025,7 @@ async def _verify_live_packets(
     received = 0
     flags_ok = True
     dropped_mid_stream = False
+    stalled_mid_stream = False
     loop = asyncio.get_running_loop()
     stream_budget = STREAM_DEADLINE_SECONDS if duration is None else float(duration)
     stream_deadline = loop.time() + stream_budget
@@ -1036,6 +1041,8 @@ async def _verify_live_packets(
             try:
                 raw = await asyncio.wait_for(queue.get(), timeout=wait_budget)
             except asyncio.TimeoutError:
+                if duration is not None and loop.time() < stream_deadline:
+                    stalled_mid_stream = True
                 break
 
             if raw is None:
@@ -1116,10 +1123,15 @@ async def _verify_live_packets(
             )
         else:
             print(f"[WARN] Peripheral disconnected mid-stream after {received} packets.")
+    elif stalled_mid_stream and received > 0:
+        print(
+            f"[WARN] No {meas_label} packets received for {PACKET_TIMEOUT_SECONDS:.0f}s "
+            f"(stream stalled after {received} packets)."
+        )
 
     if received >= 2 and first_ts is not None and last_ts is not None:
         elapsed = last_ts - first_ts
-        if elapsed > 1e-6:
+        if elapsed >= 1e-3:
             hz = (received - 1) / elapsed
             if 0.5 <= hz <= 2.0:
                 print(f"[PASS] Telemetry Rate: {hz:.2f} Hz (expected ~1.0 Hz)")
@@ -1128,7 +1140,8 @@ async def _verify_live_packets(
         else:
             print("[WARN] Telemetry Rate: burst (<1 ms elapsed; expected ~1.0 Hz)")
 
-    return received, flags_ok
+    stream_healthy = not dropped_mid_stream and not stalled_mid_stream
+    return received, flags_ok, stream_healthy
 
 
 def _select_target(
@@ -1226,7 +1239,7 @@ async def _connect_and_inspect(
     is_bridge: bool,
     duration: int | None = None,
     profile: Literal["cps", "csc"] = "cps",
-) -> tuple[bool, int, bool]:
+) -> tuple[bool, int, bool, bool]:
     """Connect with bounded timeouts, validate GATT + live packets, and always release slot."""
     disconnected_event = asyncio.Event()
 
@@ -1243,19 +1256,21 @@ async def _connect_and_inspect(
         gatt_ok = await _validate_gatt(client, is_bridge=is_bridge, profile=profile)
         packets = 0
         flags_ok = True
+        stream_healthy = True
         if gatt_ok:
-            packets, flags_ok = await _verify_live_packets(
+            packets, flags_ok, stream_healthy = await _verify_live_packets(
                 client,
                 disconnected_event,
                 duration=duration,
                 profile=profile,
             )
-        return gatt_ok, packets, flags_ok
+        return gatt_ok, packets, flags_ok, stream_healthy
     finally:
         if connected or getattr(client, "is_connected", False):
             try:
+                was_already_disconnected = disconnected_event.is_set()
                 await asyncio.wait_for(client.disconnect(), timeout=DISCONNECT_TIMEOUT_SECONDS)
-                if disconnected_event.is_set():
+                if was_already_disconnected:
                     print(f"[INFO] Connection already closed by {target_name}")
                 else:
                     print(f"[PASS] Disconnected cleanly from {target_name} (BLE slot released)")
@@ -1302,14 +1317,16 @@ async def _probe_single_target(
     gatt_ok = False
     packets = 0
     flags_ok = True
+    stream_healthy = True
     max_attempts = 2
 
     for attempt in range(1, max_attempts + 1):
         gatt_ok = False
         packets = 0
         flags_ok = True
+        stream_healthy = True
         try:
-            gatt_ok, packets, flags_ok = await _connect_and_inspect(
+            gatt_ok, packets, flags_ok, stream_healthy = await _connect_and_inspect(
                 target,
                 target_name=target_name,
                 is_bridge=is_bridge,
@@ -1387,6 +1404,13 @@ async def _probe_single_target(
             f"VERDICT: FAIL — Received only {packets}/{REQUIRED_PACKETS} packets "
             f"before timeout ({PACKET_TIMEOUT_SECONDS:.0f}s idle / "
             f"{STREAM_DEADLINE_SECONDS:.0f}s max)."
+        )
+        return 1
+
+    if duration is not None and not stream_healthy:
+        print(
+            f"VERDICT: FAIL — {target_name} stream interrupted early "
+            f"({packets} packets received before disconnect/stall during {duration}s window)."
         )
         return 1
 
