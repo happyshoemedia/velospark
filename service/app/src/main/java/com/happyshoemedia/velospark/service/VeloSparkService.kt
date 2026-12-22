@@ -10,6 +10,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -141,10 +142,12 @@ class VeloSparkService : LifecycleService() {
         }
     }
 
+    private fun canDrawOverlays(): Boolean {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+            Settings.canDrawOverlays(applicationContext)
+    }
+
     private fun startRideOverlayLoop() {
-        val controller = overlayController ?: RideOverlayController(applicationContext).also {
-            overlayController = it
-        }
         if (overlayJob?.isActive == true) return
         overlayJob = daemonScope.launch {
             val sample = BikeSensorClient.TelemetrySample()
@@ -156,7 +159,7 @@ class VeloSparkService : LifecycleService() {
             while (isActive) {
                 val nowMs = SystemClock.elapsedRealtime()
                 if (lastPermissionCheckMs == Long.MIN_VALUE || nowMs - lastPermissionCheckMs >= 5000L) {
-                    cachedCanDrawOverlays = controller.canDrawOverlays()
+                    cachedCanDrawOverlays = canDrawOverlays()
                     lastPermissionCheckMs = nowMs
                 }
 
@@ -165,9 +168,16 @@ class VeloSparkService : LifecycleService() {
                 val transitioned = overlayEnabled != lastOverlayEnabled
                 if (transitioned) {
                     lastOverlayEnabled = overlayEnabled
-                    syncClientActivityState()
+                    syncClientActivityState(cachedCanDrawOverlays)
                 }
                 if (overlayEnabled) {
+                    val controller = overlayController ?: synchronized(wakeLockLock) {
+                        if (!isStarted) return@launch
+                        overlayController ?: RideOverlayController(
+                            context = applicationContext,
+                            onVisibilityChanged = { syncClientActivityState() }
+                        ).also { overlayController = it }
+                    }
                     client?.readCurrentTelemetry(sample)
                     val pedaling = sample.rpm > 0.0 || sample.watts > 0
                     if (pedaling || controller.isShowing || transitioned) {
@@ -191,7 +201,7 @@ class VeloSparkService : LifecycleService() {
                     delay((nextTickMs - afterMs).coerceAtLeast(1L))
                 } else {
                     if (transitioned) {
-                        controller.onTelemetryTick(
+                        overlayController?.onTelemetryTick(
                             enabled = false,
                             watts = 0,
                             rpm = 0.0,
@@ -239,15 +249,17 @@ class VeloSparkService : LifecycleService() {
         bleServer?.start()
     }
 
-    private fun syncClientActivityState() {
-        val canDrawOverlays = overlayController?.canDrawOverlays() == true
+    private fun syncClientActivityState(canDrawOverlaysOverride: Boolean? = null) {
+        val canDraw = canDrawOverlaysOverride ?: canDrawOverlays()
         val client: BikeSensorClient?
         val activeClients: Boolean
         val overlayNeedsPolling: Boolean
+        val overlayShowing: Boolean
         synchronized(wakeLockLock) {
             client = sensorClient
             activeClients = isStarted && (bleServer?.hasActiveClients() == true)
-            overlayNeedsPolling = isStarted && canDrawOverlays
+            overlayNeedsPolling = isStarted && canDraw
+            overlayShowing = overlayNeedsPolling && (overlayController?.isShowing == true)
             if (activeClients) {
                 acquireWakeLockLocked()
             } else {
@@ -256,7 +268,7 @@ class VeloSparkService : LifecycleService() {
         }
         client?.setPollingActive(
             active = activeClients || overlayNeedsPolling,
-            includeResistance = overlayNeedsPolling
+            includeResistance = overlayShowing
         )
     }
 

@@ -31,7 +31,8 @@ import kotlin.math.roundToInt
  *   (clears ride totals), and `HIDE` (collapses to a top-right live pill).
  */
 internal class RideOverlayController(
-    private val context: Context
+    private val context: Context,
+    private val onVisibilityChanged: ((Boolean) -> Unit)? = null
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -46,6 +47,7 @@ internal class RideOverlayController(
         private set
     private var isMinimized = false
     private var isBottomBarLayout = false
+    @Volatile
     private var isStopped = false
 
     // Full-screen view handles (populated once on Main thread)
@@ -128,43 +130,62 @@ internal class RideOverlayController(
     }
 
     fun stop() {
-        mainHandler.post {
-            isStopped = true
-            isMinimized = false
-            hideAllOnMain()
-            fullView = null
-            miniView = null
-            heroRowView = null
-            secondaryRowView = null
-            bottomSixRowView = null
-            elapsedText = null
-            cadenceValue = null
-            cadenceAvg = null
-            resistanceValue = null
-            resistanceAvg = null
-            outputValue = null
-            outputAvg = null
-            totalOutputValue = null
-            speedValue = null
-            speedAvg = null
-            distanceValue = null
-            countdownText = null
-            barSpeedValue = null
-            barSpeedAvg = null
-            barDistanceValue = null
-            barCadenceValue = null
-            barCadenceAvg = null
-            barPowerValue = null
-            barPowerAvg = null
-            barResistanceValue = null
-            barResistanceAvg = null
-            barTotalOutputValue = null
+        isStopped = true
+        mainHandler.removeCallbacksAndMessages(null)
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            teardownOnMain()
+        } else {
+            mainHandler.post { teardownOnMain() }
+        }
+    }
+
+    private fun teardownOnMain() {
+        isStopped = true
+        isMinimized = false
+        hideAllOnMain()
+        fullView = null
+        miniView = null
+        heroRowView = null
+        secondaryRowView = null
+        bottomSixRowView = null
+        elapsedText = null
+        cadenceValue = null
+        cadenceAvg = null
+        resistanceValue = null
+        resistanceAvg = null
+        outputValue = null
+        outputAvg = null
+        totalOutputValue = null
+        speedValue = null
+        speedAvg = null
+        distanceValue = null
+        countdownText = null
+        barSpeedValue = null
+        barSpeedAvg = null
+        barDistanceValue = null
+        barCadenceValue = null
+        barCadenceAvg = null
+        barPowerValue = null
+        barPowerAvg = null
+        barResistanceValue = null
+        barResistanceAvg = null
+        barTotalOutputValue = null
+    }
+
+    private fun updateShowingOnMain(showing: Boolean) {
+        if (isShowing == showing) return
+        isShowing = showing
+        if (!isStopped) {
+            onVisibilityChanged?.invoke(showing)
         }
     }
 
     private fun showFullOnMain() {
-        detachMiniOnMain()
-        if (isFullAttached) return
+        detachMiniOnMain(updateShowing = false)
+        if (isFullAttached) {
+            updateShowingOnMain(true)
+            return
+        }
         val view = fullView ?: buildFullView().also { fullView = it }
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -184,16 +205,20 @@ internal class RideOverlayController(
         try {
             windowManager.addView(view, params)
             isFullAttached = true
-            isShowing = true
+            updateShowingOnMain(true)
             Timber.i("Ride blackout overlay shown")
         } catch (e: Exception) {
+            updateShowingOnMain(isFullAttached || isMiniAttached)
             Timber.w(e, "Failed to show full ride overlay")
         }
     }
 
     private fun showMiniOnMain() {
-        detachFullOnMain()
-        if (isMiniAttached) return
+        detachFullOnMain(updateShowing = false)
+        if (isMiniAttached) {
+            updateShowingOnMain(true)
+            return
+        }
         val view = miniView ?: buildMiniView().also { miniView = it }
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -214,22 +239,26 @@ internal class RideOverlayController(
         try {
             windowManager.addView(view, params)
             isMiniAttached = true
-            isShowing = true
+            updateShowingOnMain(true)
         } catch (e: Exception) {
+            updateShowingOnMain(isFullAttached || isMiniAttached)
             Timber.w(e, "Failed to show minimized ride pill")
         }
     }
 
     private fun hideAllOnMain() {
-        detachFullOnMain()
-        detachMiniOnMain()
+        detachFullOnMain(updateShowing = false)
+        detachMiniOnMain(updateShowing = false)
+        updateShowingOnMain(false)
     }
 
-    private fun detachFullOnMain() {
+    private fun detachFullOnMain(updateShowing: Boolean = true) {
         if (!isFullAttached) return
         val view = fullView
         isFullAttached = false
-        isShowing = isMiniAttached
+        if (updateShowing) {
+            updateShowingOnMain(isMiniAttached)
+        }
         if (view != null) {
             try {
                 windowManager.removeView(view)
@@ -240,11 +269,13 @@ internal class RideOverlayController(
         }
     }
 
-    private fun detachMiniOnMain() {
+    private fun detachMiniOnMain(updateShowing: Boolean = true) {
         if (!isMiniAttached) return
         val view = miniView
         isMiniAttached = false
-        isShowing = isFullAttached
+        if (updateShowing) {
+            updateShowingOnMain(isFullAttached)
+        }
         if (view != null) {
             try {
                 windowManager.removeView(view)
