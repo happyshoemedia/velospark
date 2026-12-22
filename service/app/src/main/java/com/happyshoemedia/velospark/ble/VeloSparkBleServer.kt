@@ -285,7 +285,10 @@ class VeloSparkBleServer(
         override fun onStartFailure(errorCode: Int) {
             if (errorCode == ADVERTISE_FAILED_ALREADY_STARTED) {
                 synchronized(stateLock) {
-                    if (isStopped || gattServer == null) return
+                    if (isStopped || gattServer == null || connectedDevices.size >= MAX_CONNECTED_CLIENTS) {
+                        stopAdvertisingLocked()
+                        return
+                    }
                     isAdvertising = true
                     advertiseRetryJob?.cancel()
                     advertiseRetryJob = null
@@ -306,6 +309,7 @@ class VeloSparkBleServer(
         if (isStopped ||
             gattServer == null ||
             bluetoothAdapter?.isEnabled != true ||
+            connectedDevices.size >= MAX_CONNECTED_CLIENTS ||
             advertiseRetryJob?.isActive == true
         ) {
             return
