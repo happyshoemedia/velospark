@@ -35,6 +35,8 @@ class BikeSensorClient internal constructor(
     private val handshakeTimeoutMs: Long = HANDSHAKE_TIMEOUT_MS,
     private val pollTimeoutMs: Long = POLL_TIMEOUT_MS,
     private val v2PollIntervalMs: Long = V2_POLL_INTERVAL_MS,
+    private val v2IdlePollIntervalMs: Long = V2_IDLE_POLL_INTERVAL_MS,
+    private val v2IdleBackoffAfterMs: Long = V2_IDLE_BACKOFF_AFTER_MS,
     private val sensorDataSettleDelayMs: Long = SENSORDATA_SETTLE_DELAY_MS
 ) {
 
@@ -84,6 +86,8 @@ class BikeSensorClient internal constructor(
         internal const val SENSORDATA_POLL_TIMEOUT_MS = 1_000L
         internal const val SENSORDATA_SETTLE_DELAY_MS = 2_000L
         internal const val V2_POLL_INTERVAL_MS = 500L
+        internal const val V2_IDLE_POLL_INTERVAL_MS = 2_000L
+        internal const val V2_IDLE_BACKOFF_AFTER_MS = 30_000L
         internal const val V2_MAX_CONSECUTIVE_ERRORS = 5
         internal const val INITIAL_REBIND_DELAY_MS = 1000L
         internal const val MAX_REBIND_DELAY_MS = 30_000L
@@ -796,17 +800,28 @@ class BikeSensorClient internal constructor(
             if (initialDelayMs > 0L) {
                 delay(initialDelayMs)
             }
-            var nextPollMs = clockMs()
+            var lastActiveMs = clockMs()
+            var nextPollMs = lastActiveMs
             while (isActive) {
                 val result = pollTelemetryGuarded(binder, activePollProtocol, inFlight)
                 val continueLoop = handleV2PollResult(binder, result)
                 if (!continueLoop) {
                     break
                 }
-                nextPollMs += v2PollIntervalMs
                 val nowMs = clockMs()
+                val isPedaling = result.outcome == V2PollOutcome.DATA_PRESENT &&
+                    (result.rpm > 0L || result.powerCentiWatts > 0L)
+                if (isPedaling) {
+                    lastActiveMs = nowMs
+                }
+                val pollIntervalMs = if (nowMs - lastActiveMs >= v2IdleBackoffAfterMs) {
+                    v2IdlePollIntervalMs
+                } else {
+                    v2PollIntervalMs
+                }
+                nextPollMs += pollIntervalMs
                 if (nextPollMs < nowMs) {
-                    nextPollMs = nowMs + v2PollIntervalMs
+                    nextPollMs = nowMs + pollIntervalMs
                 }
                 val waitMs = (nextPollMs - nowMs).coerceAtLeast(1L)
                 delay(waitMs)

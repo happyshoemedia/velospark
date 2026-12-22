@@ -18,8 +18,8 @@ For the full ecosystem architecture, hardware baseline, and end-to-end setup, se
 ```mermaid
 flowchart LR
     V1["AffernetService (IV1Interface / Bike <=3.4.1)"] -->|"Binder Callback (~30 Hz)"| Client["BikeSensorClient"]
-    SD["SensorData (V1_SENSORDATA / Bike 3.6.2+ Fallback)"] -->|"Client-Gated Messenger Poll (2.0 Hz / 0 Hz Idle)"| Client
-    V2["AffernetService (IBikeInterface / Bike+ <=3.4.1)"] -->|"Client-Gated Poll (2.0 Hz / 0 Hz Idle)"| Client
+    SD["SensorData (V1_SENSORDATA / Bike 3.6.2+ Fallback)"] -->|"Client-Gated Messenger Poll (2.0 Hz Active / 0.5 Hz Idle / 0 Hz Unsubscribed)"| Client
+    V2["AffernetService (IBikeInterface / Bike+ <=3.4.1)"] -->|"Client-Gated Poll (2.0 Hz Active / 0.5 Hz Idle / 0 Hz Unsubscribed)"| Client
     Client -->|"Watts + RPM (Zero-Alloc)"| Model["PowerSpeedModel & CyclingTelemetryIntegrator"]
     Model -->|"1.0 Hz Snapshot"| Encoder["CpsMeasurementEncoder (14B 0x2A63)"]
     Encoder -->|"GATT Notify"| BLE["VeloSparkBleServer (VeloSpark - RPA)"]
@@ -49,7 +49,7 @@ flowchart LR
 
 ### Core Design Principles
 * **Headless by Default (Opt-In Blackout Ride Display)**: Zero activities or `INTERNET` permission. Without `SYSTEM_ALERT_WINDOW`, `VeloSpark Service` stays 100% headless. Granting `SYSTEM_ALERT_WINDOW` via `appops` enables the opt-in full-screen black ride metrics screen on any supported protocol, auto-showing on pedaling and auto-hiding after 30 s at `0 RPM`.
-* **Zero-Allocation Hot Paths**: V1 Binder callbacks (~30 Hz) and the 1.0 Hz BLE ticker run with zero steady-state heap allocations (pre-allocated double buffers, primitive `telemetryLock` fields, and zero disk I/O), while `V1_SENSORDATA` and `V2_POLLING` client-gated polling (`2.0 Hz` when a BLE central is connected or the optional blackout display is enabled, `0 Hz` when idle) runs on `Dispatchers.IO` and writes the same primitive `telemetryLock` fields.
+* **Zero-Allocation Hot Paths**: V1 Binder callbacks (~30 Hz) and the 1.0 Hz BLE ticker run with zero steady-state heap allocations (pre-allocated double buffers, primitive `telemetryLock` fields, and zero disk I/O), while `V1_SENSORDATA` and `V2_POLLING` client-gated polling (`2.0 Hz` while pedaling, backing off to `0.5 Hz` after 30 s idle, and `0 Hz` when no BLE central is connected and the blackout display is disabled) runs on `Dispatchers.IO` and writes the same primitive `telemetryLock` fields.
 * **Built-In Resilience**:
   * **Auto-Start on Boot**: `BootReceiver` launches `VeloSparkService` whenever the console boots or updates, while idempotent `startForeground()` handling, `PARTIAL_WAKE_LOCK`, and `START_STICKY` keep it running cleanly across repeat boot broadcasts and screen sleep cycles.
   * **Self-Healing Connections**: Synchronized exponential-backoff Binder rebinding (`1s`–`30s`), exponential-backoff BLE GATT/advertising retries (`2s`–`30s`), serialized lifecycle state, stale GATT service cleanup on startup/teardown, active connection cancellation on shutdown, stable advertising across disconnects, and clean BLE session teardown & auto-recovery across Bluetooth adapter `STATE_OFF` / `STATE_ON` transitions.

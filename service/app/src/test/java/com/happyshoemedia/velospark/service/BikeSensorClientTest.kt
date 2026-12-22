@@ -19,6 +19,7 @@ import java.io.FileDescriptor
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -668,6 +669,61 @@ class BikeSensorClientTest {
             val unbindsBeforeStop = ops.unbindCount.get()
             client.stop()
             assertTrue(ops.unbindCount.get() >= unbindsBeforeStop + 2)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun polledTransport_backsOffWhenIdleAndSnapsBackOnPedaling() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val pollTimestamps = CopyOnWriteArrayList<Long>()
+        val pedaling = AtomicBoolean(false)
+        val ops = FakeSensorBinderOps(
+            onPollV2 = {
+                pollTimestamps.add(System.currentTimeMillis())
+                if (pedaling.get()) {
+                    V2PollResult(V2PollOutcome.DATA_PRESENT, rpm = 80L, powerCentiWatts = 15_000L)
+                } else {
+                    V2PollResult(V2PollOutcome.DATA_PRESENT, rpm = 0L, powerCentiWatts = 0L)
+                }
+            }
+        )
+        try {
+            val client = BikeSensorClient(
+                scope = scope,
+                detector = { BikeProtocol.V2_POLLING },
+                clockMs = { System.currentTimeMillis() },
+                binderOps = ops,
+                ioDispatcher = Dispatchers.IO,
+                v2PollIntervalMs = 25L,
+                v2IdlePollIntervalMs = 150L,
+                v2IdleBackoffAfterMs = 60L
+            )
+            client.setPollingActive(true)
+            client.start()
+
+            val binder = FakeIBinder("com.onepeloton.affernetservice.IBikeInterface")
+            client.connection.onServiceConnected(null, binder)
+            assertTrue(awaitCondition { client.isSensorBound })
+
+            // Wait past the 60 ms idle threshold so polling backs off to ~150 ms
+            Thread.sleep(220L)
+            val countBeforeIdleWindow = pollTimestamps.size
+            Thread.sleep(320L)
+            val idlePolls = pollTimestamps.size - countBeforeIdleWindow
+            assertTrue("Expected backed-off idle polls (<= 4), got $idlePolls", idlePolls in 1..4)
+
+            // Resume pedaling; polling should snap back to ~25 ms
+            pedaling.set(true)
+            assertTrue(
+                awaitCondition(timeoutMs = 1_500L) {
+                    val before = pollTimestamps.size
+                    Thread.sleep(160L)
+                    pollTimestamps.size - before >= 4
+                }
+            )
+            client.stop()
         } finally {
             scope.cancel()
         }
