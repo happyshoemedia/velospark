@@ -3,6 +3,7 @@ package com.happyshoemedia.velospark.service
 import android.content.Context
 import android.os.Build
 import android.provider.Settings
+import java.util.Locale
 
 enum class BikeProtocol {
     V1_CALLBACK,       // IV1Interface push callbacks
@@ -21,7 +22,7 @@ object PelotonDeviceDetector {
             return BikeProtocol.UNSUPPORTED
         }
         val normModel = model.trim()
-        val normPlatform = platform?.trim()?.lowercase()
+        val normPlatform = platform?.trim()?.lowercase(Locale.ROOT)
 
         if (normModel.startsWith("PLTN-TC", ignoreCase = true)) {
             return BikeProtocol.UNSUPPORTED

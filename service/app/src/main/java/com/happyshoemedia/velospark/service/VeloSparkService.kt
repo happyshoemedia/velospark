@@ -17,6 +17,7 @@ import androidx.core.app.ServiceCompat
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
 import com.happyshoemedia.velospark.R
+import com.happyshoemedia.velospark.VeloSparkApp
 import com.happyshoemedia.velospark.ble.PowerSpeedModel
 import com.happyshoemedia.velospark.ble.VeloSparkBleServer
 import com.happyshoemedia.velospark.ui.RideOverlayController
@@ -67,6 +68,7 @@ class VeloSparkService : LifecycleService() {
     private var overlayController: RideOverlayController? = null
     private var overlayJob: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    @Volatile
     private var isStarted = false
 
     override fun onCreate() {
@@ -88,7 +90,7 @@ class VeloSparkService : LifecycleService() {
             ACTION_STATUS -> {
                 enterForeground()
                 if (!isStarted) {
-                    Log.i("VELOSPARK", "VeloSparkService is not running")
+                    Log.i(VeloSparkApp.LOG_TAG, "VeloSparkService is not running")
                     ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
                     stopSelf()
                     return START_NOT_STICKY

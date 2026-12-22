@@ -8,7 +8,6 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -78,10 +77,6 @@ internal class RideOverlayController(
     private var barResistanceValue: TextView? = null
     private var barResistanceAvg: TextView? = null
     private var barTotalOutputValue: TextView? = null
-
-    fun canDrawOverlays(): Boolean {
-        return Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)
-    }
 
     /**
      * Called at ~1.0 Hz with the latest sensor telemetry. Renders only when [enabled]
@@ -231,7 +226,7 @@ internal class RideOverlayController(
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.RIGHT
+            gravity = Gravity.TOP or Gravity.END
             x = dp(48)
             y = topPillOffsetPx()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -415,14 +410,14 @@ internal class RideOverlayController(
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { rightMargin = dp(14) }
+            ).apply { marginEnd = dp(14) }
         )
         topBar.addView(
             resetBtn,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { rightMargin = dp(14) }
+            ).apply { marginEnd = dp(14) }
         )
         topBar.addView(hideBtn)
         root.addView(

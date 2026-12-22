@@ -123,7 +123,7 @@ internal class AndroidSensorBinderOps(
             val messenger = Messenger(
                 Handler(thread.looper) { msg ->
                     if (msg.what == SENSORDATA_MSG_RESPONSE) {
-                        val data = msg.data
+                        val data = msg.peekData()
                         val id = data?.getString("requestId")
                         val future = if (id != null) sensorDataPending.remove(id) else null
                         future?.complete(data?.getString("responseHexString"))
@@ -366,6 +366,7 @@ internal class AndroidSensorBinderOps(
             failSensorDataRound(e.message ?: "SensorData timeout")
         } catch (e: Exception) {
             if (e is CancellationException) throw e
+            if (e is InterruptedException) Thread.currentThread().interrupt()
             failSensorDataRound("${e.javaClass.simpleName}: ${e.message}")
         } finally {
             for (id in roundIds) {
@@ -385,6 +386,7 @@ internal class AndroidSensorBinderOps(
         command: String,
         roundIds: MutableList<String>
     ): CompletableFuture<String?> {
+        val replyMessenger = getOrCreateSensorDataMessenger()
         val id = "vs-${sensorDataSeq.incrementAndGet()}"
         val future = CompletableFuture<String?>()
         sensorDataPending[id] = future
@@ -392,9 +394,14 @@ internal class AndroidSensorBinderOps(
         val msg = Message.obtain(null, SENSORDATA_MSG_READ_ONCE).apply {
             data.putString("requestId", id)
             data.putString("command", command)
-            replyTo = getOrCreateSensorDataMessenger()
+            replyTo = replyMessenger
         }
-        remote.send(msg)
+        try {
+            remote.send(msg)
+        } catch (e: Exception) {
+            msg.recycle()
+            throw e
+        }
         return future
     }
 

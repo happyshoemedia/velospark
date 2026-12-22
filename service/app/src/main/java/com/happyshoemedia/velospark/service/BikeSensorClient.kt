@@ -20,6 +20,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 import java.util.NoSuchElementException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
 
 /**
@@ -384,7 +385,7 @@ class BikeSensorClient internal constructor(
     private suspend fun completeV1Handshake(binder: IBinder) {
         val timedOut = AtomicBoolean(false)
         val unregistered = AtomicBoolean(false)
-        val resultRef = java.util.concurrent.atomic.AtomicReference<V1HandshakeResult?>(null)
+        val resultRef = AtomicReference<V1HandshakeResult?>(null)
         val handshake = runBinderCall(handshakeTimeoutMs) {
             val res = performV1Handshake(binder)
             resultRef.set(res)
@@ -453,7 +454,7 @@ class BikeSensorClient internal constructor(
     private suspend fun completeSensorDataHandshake(binder: IBinder) {
         val timedOut = AtomicBoolean(false)
         val unlinked = AtomicBoolean(false)
-        val resultRef = java.util.concurrent.atomic.AtomicReference<V2DeathLinkResult?>(null)
+        val resultRef = AtomicReference<V2DeathLinkResult?>(null)
         val deathLink = runBinderCall(handshakeTimeoutMs) {
             val res = performDescriptorAndDeath(binder, DESCRIPTOR_MESSENGER, "SensorData")
             resultRef.set(res)
@@ -567,7 +568,7 @@ class BikeSensorClient internal constructor(
     private suspend fun completeV2Handshake(binder: IBinder) {
         val timedOut = AtomicBoolean(false)
         val unlinked = AtomicBoolean(false)
-        val resultRef = java.util.concurrent.atomic.AtomicReference<V2DeathLinkResult?>(null)
+        val resultRef = AtomicReference<V2DeathLinkResult?>(null)
         val deathLink = runBinderCall(handshakeTimeoutMs) {
             val res = performV2DescriptorAndDeath(binder)
             resultRef.set(res)
@@ -686,6 +687,7 @@ class BikeSensorClient internal constructor(
             sensorDataProbeFailures = 0
             loggedUnsupported = false
             loggedDeferred = false
+            loggedV2Experimental = false
             unbindPassiveAffernetLocked()
             teardownActiveSessionLocked(unbindService = true)
         }

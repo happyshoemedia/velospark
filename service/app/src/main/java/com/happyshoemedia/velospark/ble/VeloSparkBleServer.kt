@@ -22,6 +22,7 @@ import android.content.IntentFilter
 import android.os.ParcelUuid
 import android.os.SystemClock
 import android.util.Log
+import com.happyshoemedia.velospark.VeloSparkApp
 import com.happyshoemedia.velospark.service.BikeSensorClient
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -37,6 +38,7 @@ import java.nio.ByteOrder
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Android BLE Peripheral Server hosting Cycling Power Service (0x1818).
@@ -136,8 +138,7 @@ class VeloSparkBleServer(
     private var lastRpm: Double = 0.0
     @Volatile
     private var lastSpeedMph: Double = 0.0
-    @Volatile
-    private var totalPacketsNotified: Long = 0L
+    private val totalPacketsNotified = AtomicLong(0L)
 
     // Per-device notification in-flight tracking (fixed-size arrays for zero-allocation 1.0 Hz ticks)
     private val inFlightLock = Any()
@@ -145,6 +146,7 @@ class VeloSparkBleServer(
     private val inFlightSinceMs = LongArray(MAX_CONNECTED_CLIENTS)
 
     private val adapterStateDispatcher = Dispatchers.Default.limitedParallelism(1)
+    private val tickerDispatcher = Dispatchers.Default.limitedParallelism(1)
 
     private val bluetoothReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -196,6 +198,7 @@ class VeloSparkBleServer(
     fun hasActiveClients(): Boolean = hasConnectedClients
 
     fun getStatus(): ServerStatus {
+        val reader = telemetryReader
         val useCachedTelemetry: Boolean
         val watts: Short
         val rpm: Double
@@ -203,23 +206,23 @@ class VeloSparkBleServer(
         val advertising: Boolean
         val packetsNotified: Long
         synchronized(stateLock) {
-            useCachedTelemetry = hasConnectedClients || telemetryReader == null
+            useCachedTelemetry = hasConnectedClients || reader == null
             watts = lastWatts
             rpm = lastRpm
             speedMph = lastSpeedMph
             advertising = isAdvertising
-            packetsNotified = totalPacketsNotified
+            packetsNotified = totalPacketsNotified.get()
         }
         val effectiveWatts: Short
         val effectiveRpm: Double
         val effectiveSpeedMph: Double
-        if (useCachedTelemetry) {
+        if (useCachedTelemetry || reader == null) {
             effectiveWatts = watts
             effectiveRpm = rpm
             effectiveSpeedMph = speedMph
         } else {
             val sample = BikeSensorClient.TelemetrySample()
-            telemetryReader!!.invoke(sample)
+            reader.invoke(sample)
             val clampedWatts = sample.watts.coerceIn(0, Short.MAX_VALUE.toInt())
             val clampedRpm = if (sample.rpm.isFinite() && sample.rpm > 0.0) {
                 sample.rpm.coerceAtMost(CyclingTelemetryIntegrator.MAX_CADENCE_RPM)
@@ -248,13 +251,13 @@ class VeloSparkBleServer(
     @SuppressLint("LogNotTimber")
     fun logStatusDump() {
         val status = getStatus()
-        Log.i("VELOSPARK", "================== VELOSPARK STATUS DUMP ==================")
-        Log.i("VELOSPARK", "Sensor IPC Bound: ${status.isSensorBound} (${status.sensorProtocol})")
-        Log.i("VELOSPARK", "Advertising Active: ${status.isAdvertising} (Device Name: '$DEVICE_NAME')")
-        Log.i("VELOSPARK", "Connected Centrals (${status.connectedDevicesCount}): ${status.connectedDeviceAddresses}")
-        Log.i("VELOSPARK", "Subscribed Centrals (${status.subscribedDevicesCount}): ${status.subscribedDeviceAddresses}")
+        Log.i(VeloSparkApp.LOG_TAG, "================== VELOSPARK STATUS DUMP ==================")
+        Log.i(VeloSparkApp.LOG_TAG, "Sensor IPC Bound: ${status.isSensorBound} (${status.sensorProtocol})")
+        Log.i(VeloSparkApp.LOG_TAG, "Advertising Active: ${status.isAdvertising} (Device Name: '$DEVICE_NAME')")
+        Log.i(VeloSparkApp.LOG_TAG, "Connected Centrals (${status.connectedDevicesCount}): ${status.connectedDeviceAddresses}")
+        Log.i(VeloSparkApp.LOG_TAG, "Subscribed Centrals (${status.subscribedDevicesCount}): ${status.subscribedDeviceAddresses}")
         Log.i(
-            "VELOSPARK",
+            VeloSparkApp.LOG_TAG,
             String.format(
                 Locale.US,
                 "Current Telemetry: %d W | %.1f RPM | %.2f mph",
@@ -263,8 +266,8 @@ class VeloSparkBleServer(
                 status.currentSpeedMph
             )
         )
-        Log.i("VELOSPARK", "Total Packets Notified: ${status.totalPacketsNotified}")
-        Log.i("VELOSPARK", "===========================================================")
+        Log.i(VeloSparkApp.LOG_TAG, "Total Packets Notified: ${status.totalPacketsNotified}")
+        Log.i(VeloSparkApp.LOG_TAG, "===========================================================")
     }
 
     private val advertiseCallback = object : AdvertiseCallback() {
@@ -481,13 +484,14 @@ class VeloSparkBleServer(
             descriptor: BluetoothGattDescriptor?
         ) {
             if (device == null) return
-            if (descriptor?.uuid != CCCD_UUID) {
+            val address = device.address
+            if (descriptor?.uuid != CCCD_UUID || address == null) {
                 sendResponseSafe(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null)
                 return
             }
 
             val isSubscribed = synchronized(stateLock) {
-                subscribedDevices.containsKey(device.address)
+                subscribedDevices.containsKey(address)
             }
             val value = if (isSubscribed) {
                 BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
@@ -953,7 +957,7 @@ class VeloSparkBleServer(
      */
     private fun startTickerLocked() {
         tickerJob?.cancel()
-        tickerJob = scope.launch {
+        tickerJob = scope.launch(tickerDispatcher) {
             try {
                 // Refresh latestEncodedPacket immediately on connect without advancing revolution counters
                 broadcastTick(0.0)
@@ -1042,7 +1046,7 @@ class VeloSparkBleServer(
                 }
                 try {
                     if (server.notifyCharacteristicChanged(targetDevice, char, false)) {
-                        totalPacketsNotified++
+                        totalPacketsNotified.incrementAndGet()
                     } else {
                         clearNotificationInFlight(targetAddress, removeSlot = false)
                         Timber.w("Notify failed for %s", targetAddress)
