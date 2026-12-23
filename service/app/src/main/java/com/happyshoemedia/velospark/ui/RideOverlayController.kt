@@ -18,6 +18,7 @@ import android.widget.TextView
 import timber.log.Timber
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 /**
  * Opt-in full-screen pure-black ride metrics overlay across all supported sensor protocols.
@@ -223,7 +224,8 @@ internal class RideOverlayController(
             overlayWindowType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.END
@@ -283,7 +285,7 @@ internal class RideOverlayController(
     }
 
     private fun updateFullTextOnMain() {
-        elapsedText?.text = RideSessionTracker.formatElapsedTime(tracker.elapsedSeconds.toLong())
+        elapsedText?.text = RideSessionTracker.formatElapsedTime(tracker.elapsedSeconds.roundToLong())
         val rpmStr = tracker.currentRpm.roundToInt().toString()
         val rpmAvgStr = String.format(Locale.US, "AVG %d", tracker.avgRpm.roundToInt())
         val resStr = if (tracker.currentResistance >= 0) tracker.currentResistance.toString() else "--"
@@ -339,7 +341,7 @@ internal class RideOverlayController(
     }
 
     private fun updateMiniTextOnMain() {
-        val elapsedStr = RideSessionTracker.formatElapsedTime(tracker.elapsedSeconds.toLong())
+        val elapsedStr = RideSessionTracker.formatElapsedTime(tracker.elapsedSeconds.roundToLong())
         val resText = if (tracker.currentResistance >= 0) "${tracker.currentResistance}%" else "--%"
         miniView?.text = String.format(
             Locale.US,
