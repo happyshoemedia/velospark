@@ -37,6 +37,8 @@ import timber.log.Timber
  * - Runs with foregroundServiceType="connectedDevice" (API 29+).
  * - Displays a silent, low-priority persistent notification.
  * - Acquires a PARTIAL_WAKE_LOCK to prevent CPU sleep during workouts / screen sleep.
+ * - Acquires a screen wake lock (SCREEN_BRIGHT_WAKE_LOCK | ACQUIRE_CAUSES_WAKEUP) while
+ *   the opt-in blackout ride overlay is showing so pedaling wakes a sleeping screen.
  * - Auto-initializes BikeSensorClient and VeloSparkBleServer for 1.0 Hz telemetry streaming.
  */
 class VeloSparkService : LifecycleService() {
@@ -50,6 +52,7 @@ class VeloSparkService : LifecycleService() {
         const val ACTION_STATUS = "com.happyshoemedia.velospark.action.STATUS"
 
         private const val WAKELOCK_TAG = "VeloSpark:BleServiceWakeLock"
+        private const val SCREEN_WAKELOCK_TAG = "VeloSpark:RideOverlayScreenWakeLock"
     }
 
     private val daemonExceptionHandler = CoroutineExceptionHandler { _, throwable ->
@@ -68,6 +71,7 @@ class VeloSparkService : LifecycleService() {
     private var overlayController: RideOverlayController? = null
     private var overlayJob: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var screenWakeLock: PowerManager.WakeLock? = null
     @Volatile
     private var isStarted = false
 
@@ -263,6 +267,11 @@ class VeloSparkService : LifecycleService() {
             } else {
                 releaseWakeLockLocked()
             }
+            if (overlayShowing) {
+                acquireScreenWakeLockLocked()
+            } else {
+                releaseScreenWakeLockLocked()
+            }
             client?.setPollingActive(
                 active = activeClients || overlayNeedsPolling,
                 includeResistance = overlayShowing
@@ -289,6 +298,32 @@ class VeloSparkService : LifecycleService() {
             Timber.w(e, "Error releasing wake lock")
         } finally {
             wakeLock = null
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    @SuppressLint("WakelockTimeout")
+    private fun acquireScreenWakeLockLocked() {
+        if (screenWakeLock?.isHeld == true) return
+        val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        screenWakeLock = powerManager?.newWakeLock(
+            PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+            SCREEN_WAKELOCK_TAG
+        )?.apply {
+            setReferenceCounted(false)
+            acquire()
+        }
+    }
+
+    private fun releaseScreenWakeLockLocked() {
+        try {
+            if (screenWakeLock?.isHeld == true) {
+                screenWakeLock?.release()
+            }
+        } catch (e: Exception) {
+            Timber.w(e, "Error releasing screen wake lock")
+        } finally {
+            screenWakeLock = null
         }
     }
 
@@ -321,6 +356,7 @@ class VeloSparkService : LifecycleService() {
             oldOverlayJob = overlayJob
             overlayJob = null
             releaseWakeLockLocked()
+            releaseScreenWakeLockLocked()
         }
         oldOverlayJob?.cancel()
         oldOverlay?.stop()

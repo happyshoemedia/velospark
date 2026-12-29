@@ -25,8 +25,8 @@ import kotlin.math.roundToLong
  *
  * - Activates whenever `SYSTEM_ALERT_WINDOW` is granted (`appops` or Settings); stays
  *   100% headless when not granted.
- * - Auto-appears on the first pedal stroke, keeps the screen awake while riding,
- *   and auto-hides after 30 s of idle (`0 RPM` / `0 W`).
+ * - Wakes the screen (via VeloSparkService) and auto-appears on the first pedal stroke,
+ *   keeps the screen awake while riding, and auto-hides after 30 s of idle (`0 RPM` / `0 W`).
  * - Includes a 1-tap `LAYOUT` toggle (2x3 grid / 6-across bottom bar), `RESET`
  *   (clears ride totals), and `HIDE` (collapses to a top-right live pill).
  */
