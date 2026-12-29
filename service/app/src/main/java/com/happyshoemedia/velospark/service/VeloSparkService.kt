@@ -186,7 +186,7 @@ class VeloSparkService : LifecycleService() {
                     }
                     client?.readCurrentTelemetry(sample)
                     val pedaling = sample.rpm > 0.0 || sample.watts > 0
-                    if (pedaling || controller.isShowing || transitioned) {
+                    if (pedaling || controller.isShowing || controller.isPendingShow || transitioned) {
                         val deltaSeconds = ((nowMs - lastTickMs) / 1000.0).coerceAtLeast(0.0)
                         lastTickMs = nowMs
                         val speedMph = PowerSpeedModel.powerToSpeedMph(sample.watts.toDouble())

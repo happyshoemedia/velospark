@@ -11,12 +11,14 @@ import kotlin.math.max
  */
 internal class RideSessionTracker(
     private val autoHideIdleSeconds: Double = AUTO_HIDE_IDLE_SECONDS,
-    private val autoResetIdleSeconds: Double = AUTO_RESET_IDLE_SECONDS
+    private val autoResetIdleSeconds: Double = AUTO_RESET_IDLE_SECONDS,
+    showDebounceTicks: Int = DEFAULT_SHOW_DEBOUNCE_TICKS
 ) {
     companion object {
         const val AUTO_HIDE_IDLE_SECONDS = 30.0
         const val AUTO_RESET_IDLE_SECONDS = 300.0
         const val MAX_ACTIVE_DELTA_SECONDS = 5.0
+        const val DEFAULT_SHOW_DEBOUNCE_TICKS = 2
 
         fun formatElapsedTime(totalSeconds: Long): String {
             val clamped = max(0L, totalSeconds)
@@ -31,10 +33,14 @@ internal class RideSessionTracker(
         }
     }
 
+    private val showDebounceTicks: Int = showDebounceTicks.coerceAtLeast(1)
+
     var isOverlayVisible: Boolean = false
         private set
     var hasRideStarted: Boolean = false
         private set
+    val isPendingShow: Boolean
+        get() = !isOverlayVisible && consecutivePedalingTicks > 0
     var elapsedSeconds: Double = 0.0
         private set
     var totalOutputKj: Double = 0.0
@@ -52,6 +58,7 @@ internal class RideSessionTracker(
         private set
 
     private var idleSeconds: Double = 0.0
+    private var consecutivePedalingTicks: Int = 0
     private var weightedSeconds: Double = 0.0
     private var weightedWattsSum: Double = 0.0
     private var weightedRpmSum: Double = 0.0
@@ -101,6 +108,15 @@ internal class RideSessionTracker(
 
         val pedaling = safeRpm > 0.0 || safeWatts > 0
         if (pedaling) {
+            if (!isOverlayVisible) {
+                consecutivePedalingTicks++
+                if (consecutivePedalingTicks < showDebounceTicks) {
+                    if (hasRideStarted && dt > 0.0) {
+                        idleSeconds += dt
+                    }
+                    return
+                }
+            }
             val effectiveIdleSeconds = if (!isOverlayVisible || dt > MAX_ACTIVE_DELTA_SECONDS) {
                 idleSeconds + dt
             } else {
@@ -112,6 +128,7 @@ internal class RideSessionTracker(
             val activeDt = if (!isOverlayVisible || dt > MAX_ACTIVE_DELTA_SECONDS) 1.0 else dt
             hasRideStarted = true
             isOverlayVisible = true
+            consecutivePedalingTicks = 0
             idleSeconds = 0.0
             if (activeDt > 0.0) {
                 elapsedSeconds += activeDt
@@ -127,6 +144,7 @@ internal class RideSessionTracker(
                 }
             }
         } else {
+            consecutivePedalingTicks = 0
             if ((hasRideStarted || isOverlayVisible) && dt > 0.0) {
                 idleSeconds += dt
                 if (isOverlayVisible && idleSeconds >= autoHideIdleSeconds) {
@@ -140,6 +158,7 @@ internal class RideSessionTracker(
         resetTotals()
         hasRideStarted = false
         idleSeconds = 0.0
+        consecutivePedalingTicks = 0
         isOverlayVisible = true
     }
 
@@ -147,6 +166,7 @@ internal class RideSessionTracker(
         resetTotals()
         hasRideStarted = false
         idleSeconds = 0.0
+        consecutivePedalingTicks = 0
         isOverlayVisible = false
     }
 

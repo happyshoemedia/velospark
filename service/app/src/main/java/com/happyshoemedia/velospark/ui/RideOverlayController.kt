@@ -25,7 +25,7 @@ import kotlin.math.roundToLong
  *
  * - Activates whenever `SYSTEM_ALERT_WINDOW` is granted (`appops` or Settings); stays
  *   100% headless when not granted.
- * - Wakes the screen (via VeloSparkService) and auto-appears on the first pedal stroke,
+ * - Wakes the screen (via VeloSparkService) and auto-appears after 2 consecutive pedaling ticks,
  *   keeps the screen awake while riding, and auto-hides after 30 s of idle (`0 RPM` / `0 W`).
  * - Includes a 1-tap `LAYOUT` toggle (2x3 grid / 6-across bottom bar), `RESET`
  *   (clears ride totals), and `HIDE` (collapses to a top-right live pill).
@@ -44,6 +44,9 @@ internal class RideOverlayController(
     private var isMiniAttached = false
     @Volatile
     var isShowing: Boolean = false
+        private set
+    @Volatile
+    var isPendingShow: Boolean = false
         private set
     private var isMinimized = false
     private var isBottomBarLayout = false
@@ -96,6 +99,7 @@ internal class RideOverlayController(
             if (!enabled) {
                 isMinimized = false
                 tracker.onOverlayDisabled()
+                isPendingShow = false
                 hideAllOnMain()
                 return@post
             }
@@ -108,6 +112,7 @@ internal class RideOverlayController(
                 speedMph = speedMph,
                 deltaSeconds = deltaSeconds
             )
+            isPendingShow = tracker.isPendingShow
 
             if (!tracker.isOverlayVisible) {
                 if (wasVisible || isFullAttached || isMiniAttached) {
@@ -140,6 +145,7 @@ internal class RideOverlayController(
     private fun teardownOnMain() {
         isStopped = true
         isMinimized = false
+        isPendingShow = false
         hideAllOnMain()
         fullView = null
         miniView = null

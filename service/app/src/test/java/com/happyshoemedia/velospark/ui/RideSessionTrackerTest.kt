@@ -9,7 +9,11 @@ class RideSessionTrackerTest {
 
     @Test
     fun testAccumulatesOutputDistanceAndAverages() {
-        val tracker = RideSessionTracker(autoHideIdleSeconds = 20.0, autoResetIdleSeconds = 300.0)
+        val tracker = RideSessionTracker(
+            autoHideIdleSeconds = 20.0,
+            autoResetIdleSeconds = 300.0,
+            showDebounceTicks = 1
+        )
         assertFalse(tracker.isOverlayVisible)
 
         // 10 seconds at 200 W, 85 RPM, 45% resistance, 21.3 mph
@@ -28,7 +32,11 @@ class RideSessionTrackerTest {
 
     @Test
     fun testAutoHideAndAutoResetAfterLongIdle() {
-        val tracker = RideSessionTracker(autoHideIdleSeconds = 5.0, autoResetIdleSeconds = 15.0)
+        val tracker = RideSessionTracker(
+            autoHideIdleSeconds = 5.0,
+            autoResetIdleSeconds = 15.0,
+            showDebounceTicks = 1
+        )
 
         tracker.tick(watts = 150, rpm = 80.0, resistance = 40, speedMph = 19.0, deltaSeconds = 1.0)
         assertTrue(tracker.isOverlayVisible)
@@ -69,7 +77,11 @@ class RideSessionTrackerTest {
 
     @Test
     fun testDozeWakeupAutoResetsWithoutIntegratingSleepGap() {
-        val tracker = RideSessionTracker(autoHideIdleSeconds = 30.0, autoResetIdleSeconds = 300.0)
+        val tracker = RideSessionTracker(
+            autoHideIdleSeconds = 30.0,
+            autoResetIdleSeconds = 300.0,
+            showDebounceTicks = 1
+        )
 
         // Ride for 10 seconds at 200 W
         repeat(10) {
@@ -91,7 +103,11 @@ class RideSessionTrackerTest {
 
     @Test
     fun testPartialIdlePlusDozeGapTriggersAutoReset() {
-        val tracker = RideSessionTracker(autoHideIdleSeconds = 30.0, autoResetIdleSeconds = 300.0)
+        val tracker = RideSessionTracker(
+            autoHideIdleSeconds = 30.0,
+            autoResetIdleSeconds = 300.0,
+            showDebounceTicks = 1
+        )
 
         // Ride for 10 seconds at 200 W
         repeat(10) {
@@ -115,7 +131,11 @@ class RideSessionTrackerTest {
 
     @Test
     fun testResetWhileStoppedKeepsOverlayVisibleUntilAutoHide() {
-        val tracker = RideSessionTracker(autoHideIdleSeconds = 30.0, autoResetIdleSeconds = 300.0)
+        val tracker = RideSessionTracker(
+            autoHideIdleSeconds = 30.0,
+            autoResetIdleSeconds = 300.0,
+            showDebounceTicks = 1
+        )
 
         // Ride for 10 seconds then stop for 5 seconds
         repeat(10) {
@@ -147,7 +167,11 @@ class RideSessionTrackerTest {
 
     @Test
     fun testResumeShortlyAfterAutoHideCreditsSingleSecond() {
-        val tracker = RideSessionTracker(autoHideIdleSeconds = 30.0, autoResetIdleSeconds = 300.0)
+        val tracker = RideSessionTracker(
+            autoHideIdleSeconds = 30.0,
+            autoResetIdleSeconds = 300.0,
+            showDebounceTicks = 1
+        )
 
         repeat(10) {
             tracker.tick(watts = 200, rpm = 80.0, resistance = 40, speedMph = 21.3, deltaSeconds = 1.0)
@@ -166,7 +190,11 @@ class RideSessionTrackerTest {
 
     @Test
     fun testOverlayDisabledClearsVisibilityAndSessionTotals() {
-        val tracker = RideSessionTracker(autoHideIdleSeconds = 30.0, autoResetIdleSeconds = 300.0)
+        val tracker = RideSessionTracker(
+            autoHideIdleSeconds = 30.0,
+            autoResetIdleSeconds = 300.0,
+            showDebounceTicks = 1
+        )
 
         repeat(10) {
             tracker.tick(watts = 200, rpm = 80.0, resistance = 40, speedMph = 21.3, deltaSeconds = 1.0)
@@ -182,6 +210,68 @@ class RideSessionTrackerTest {
         // Idle tick after re-enabling does not pop up the overlay
         tracker.tick(watts = 0, rpm = 0.0, resistance = -1, speedMph = 0.0, deltaSeconds = 0.0)
         assertFalse(tracker.isOverlayVisible)
+    }
+
+    @Test
+    fun testDefaultDebounceIgnoresSingleTickSensorSpikes() {
+        val tracker = RideSessionTracker()
+        assertFalse(tracker.isOverlayVisible)
+        assertFalse(tracker.isPendingShow)
+
+        // Single stray non-zero spike does not show overlay or start ride
+        tracker.tick(watts = 25, rpm = 15.0, resistance = 30, speedMph = 5.0, deltaSeconds = 1.0)
+        assertFalse(tracker.isOverlayVisible)
+        assertTrue(tracker.isPendingShow)
+        assertFalse(tracker.hasRideStarted)
+
+        // Next idle tick clears pending state
+        tracker.tick(watts = 0, rpm = 0.0, resistance = 30, speedMph = 0.0, deltaSeconds = 1.0)
+        assertFalse(tracker.isOverlayVisible)
+        assertFalse(tracker.isPendingShow)
+
+        // Another isolated stray spike hours later still does not show overlay
+        tracker.tick(watts = 25, rpm = 15.0, resistance = 30, speedMph = 5.0, deltaSeconds = 7200.0)
+        assertFalse(tracker.isOverlayVisible)
+        assertTrue(tracker.isPendingShow)
+        tracker.tick(watts = 0, rpm = 0.0, resistance = 30, speedMph = 0.0, deltaSeconds = 1.0)
+        assertFalse(tracker.isOverlayVisible)
+        assertFalse(tracker.isPendingShow)
+
+        // Two consecutive pedaling ticks show the overlay
+        tracker.tick(watts = 150, rpm = 75.0, resistance = 35, speedMph = 18.0, deltaSeconds = 1.0)
+        assertFalse(tracker.isOverlayVisible)
+        assertTrue(tracker.isPendingShow)
+        tracker.tick(watts = 160, rpm = 78.0, resistance = 35, speedMph = 18.5, deltaSeconds = 1.0)
+        assertTrue(tracker.isOverlayVisible)
+        assertFalse(tracker.isPendingShow)
+        assertTrue(tracker.hasRideStarted)
+        assertEquals(1.0, tracker.elapsedSeconds, 1e-6)
+    }
+
+    @Test
+    fun testDebouncedDozeWakeupStillAutoResetsTotals() {
+        val tracker = RideSessionTracker(autoHideIdleSeconds = 30.0, autoResetIdleSeconds = 300.0)
+
+        // Start ride (2 ticks to show + 4 more ticks = 5 s elapsed)
+        repeat(6) {
+            tracker.tick(watts = 200, rpm = 80.0, resistance = 40, speedMph = 21.3, deltaSeconds = 1.0)
+        }
+        assertTrue(tracker.isOverlayVisible)
+        assertEquals(5.0, tracker.elapsedSeconds, 1e-6)
+
+        // Auto-hide after 30 s idle
+        tracker.tick(watts = 0, rpm = 0.0, resistance = 40, speedMph = 0.0, deltaSeconds = 30.0)
+        assertFalse(tracker.isOverlayVisible)
+
+        // Wake after 10 h Doze with 2 consecutive pedaling ticks -> totals reset cleanly
+        tracker.tick(watts = 100, rpm = 70.0, resistance = 30, speedMph = 16.2, deltaSeconds = 36_000.0)
+        assertFalse(tracker.isOverlayVisible)
+        assertTrue(tracker.isPendingShow)
+        tracker.tick(watts = 100, rpm = 70.0, resistance = 30, speedMph = 16.2, deltaSeconds = 1.0)
+        assertTrue(tracker.isOverlayVisible)
+        assertFalse(tracker.isPendingShow)
+        assertEquals(1.0, tracker.elapsedSeconds, 1e-6)
+        assertEquals(0.10, tracker.totalOutputKj, 1e-6)
     }
 
     @Test

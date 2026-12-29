@@ -171,7 +171,7 @@ By default, `VeloSpark Service` runs 100% headless with no UI. If you want clean
 adb shell appops set com.happyshoemedia.velospark SYSTEM_ALERT_WINDOW allow
 ```
 
-Once enabled, the pure-black overlay wakes the screen and appears automatically on your first pedal stroke, keeps the screen awake while riding, and hides automatically after 30 seconds at `0 RPM` (auto-resetting session totals after 5 minutes idle). It shows elapsed Time (auto-paused at `0 RPM`), Cadence, Power, Resistance (`%` on `V1_SENSORDATA`; `--` on `V1_CALLBACK` and `V2_POLLING`), Speed, Distance, and Total Output (`kJ`), with three top-right controls:
+Once enabled, the pure-black overlay wakes the screen and appears automatically once you start pedaling (after 2 consecutive active ticks to ignore stray idle sensor spikes), keeps the screen awake while riding, and hides automatically after 30 seconds at `0 RPM` (auto-resetting session totals after 5 minutes idle). It shows elapsed Time (auto-paused at `0 RPM`), Cadence, Power, Resistance (`%` on `V1_SENSORDATA`; `--` on `V1_CALLBACK` and `V2_POLLING`), Speed, Distance, and Total Output (`kJ`), with three top-right controls:
 * **`LAYOUT`**: Toggles between the default 2-row hero view and a 6-across bottom bar.
 * **`RESET`**: Clears current ride totals and averages.
 * **`HIDE`**: Collapses the full-screen view into a compact top-right live pill (`TIME | RPM | W | %`); tap the pill to expand it again.
